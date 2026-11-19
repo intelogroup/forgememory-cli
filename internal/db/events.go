@@ -373,6 +373,27 @@ func (d *DB) MarkSessionDistilled(sessionID string) error {
 	return err
 }
 
+// UndistilledSessionEvents returns pending events in chronological order.
+func (d *DB) UndistilledSessionEvents(sessionID string, limit int) ([]Event, error) {
+	rows, err := d.conn.Query(
+		`SELECT `+eventSelect+` FROM events
+		 WHERE session_id=? AND distilled=0 ORDER BY ts ASC, rowid ASC LIMIT ?`, sessionID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []Event
+	for rows.Next() {
+		event, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
 // SessionEvents returns the most recent events for a specific session.
 func (d *DB) SessionEvents(sessionID string, limit int) ([]Event, error) {
 	rows, err := d.conn.Query(
