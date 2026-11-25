@@ -69,6 +69,7 @@ type ClaudeHookInput struct {
 	ExitCode       int    `json:"exit_code,omitempty"`
 	Model          string `json:"model,omitempty"`
 	ParentSpanID   string `json:"parent_span_id,omitempty"`
+	IsInterrupt    bool   `json:"is_interrupt,omitempty"`
 	exitCodeSet    bool
 }
 
@@ -109,6 +110,7 @@ func (c *ClaudeHookInput) UnmarshalJSON(data []byte) error {
 		c.DurationMS = int64Value(raw["elapsed_ms"])
 	}
 	c.Status = stringValue(raw["status"])
+	c.IsInterrupt, _ = raw["is_interrupt"].(bool)
 	if _, ok := raw["exit_code"]; ok {
 		c.ExitCode = int(int64Value(raw["exit_code"]))
 		c.exitCodeSet = true
@@ -164,6 +166,12 @@ func hookEventMetadata(input ClaudeHookInput) (status string, exitCode int, dura
 	model = input.Model
 	parentSpanID = input.ParentSpanID
 	status = input.Status
+	if status == "" && input.HookEventName == postToolUseFailure {
+		status = "error"
+		if input.IsInterrupt {
+			status = "interrupted"
+		}
+	}
 	if response, ok := input.ToolResponse.(map[string]any); ok {
 		if durationMS == 0 {
 			durationMS = int64Value(response["duration_ms"])
@@ -193,7 +201,9 @@ func hookEventMetadata(input ClaudeHookInput) (status string, exitCode int, dura
 	}
 	// Claude Code sends no exit code or status; PostToolUse only fires when the
 	// tool returned, so a response that wasn't interrupted or timed out succeeded.
-	if response, ok := input.ToolResponse.(map[string]any); ok && status == "" {
+	// MCP tools return a content list rather than an object.
+	if input.ToolResponse != nil && status == "" {
+		response, _ := input.ToolResponse.(map[string]any)
 		switch {
 		case response["interrupted"] == true:
 			status = "interrupted"
@@ -354,6 +364,10 @@ func stripPrivate(s string) string {
 	return privatePattern.ReplaceAllString(s, "[redacted]")
 }
 
+// postToolUseFailure is the Claude Code event for a tool call that failed;
+// PostToolUse only fires for calls that returned.
+const postToolUseFailure = "PostToolUseFailure"
+
 // isSessionEndEvent reports whether this event type signals end of session.
 func isSessionEndEvent(eventType string) bool {
 	switch eventType {
@@ -382,6 +396,8 @@ func runHook(args []string) {
 	fs.SetOutput(io.Discard)
 	eventFlag := fs.String("event", "", "")
 	sourceFlag := fs.String("source", "", "source tool emitting this event: claude, codex, gemini, opencode, antigravity, or a custom runtime agent name (e.g. clixen)")
+	scopeFlag := fs.String("scope", "", "only capture sessions with a working directory under this path")
+	allToolsFlag := fs.Bool("all-tools", false, "capture read-only as well as write tool outcomes")
 	_ = fs.Parse(args)
 
 	sourceTool := envOr("FORGE_SOURCE_TOOL", "")
@@ -408,9 +424,16 @@ func runHook(args []string) {
 
 	// Read and strip private data from payload. Scrub here, not only at insert:
 	// the outbox and the embed query both see this text first.
-	payload := sanitize.ScrubSecrets(stripPrivate(string(readStdin())))
+	rawPayload := readStdin()
+	if *scopeFlag != "" && !hookWithinScope(rawPayload, *scopeFlag) {
+		return
+	}
+	payload := sanitize.ScrubSecrets(stripPrivate(string(rawPayload)))
 
 	mode := observabilityMode()
+	if *allToolsFlag && mode == observabilityMinimal {
+		mode = observabilityStandard
+	}
 	// Skip build/deploy noise in normal modes. Forensic mode keeps it so an
 	// evaluation can reconstruct failures that would otherwise be discarded.
 	if mode != observabilityForensic && isNoisePayload(payload) {
@@ -421,6 +444,11 @@ func runHook(args []string) {
 	input, eventType := parseHookInput(payload, eventType)
 	status, exitCode, durationMS, sequence, model, parentSpanID := hookEventMetadata(input)
 	sourceTool = inferSourceTool(sourceTool, input.TranscriptPath)
+	// Everything downstream keys on PostToolUse; status and the payload's
+	// hook_event_name still mark the failure.
+	if eventType == postToolUseFailure {
+		eventType = "PostToolUse"
+	}
 
 	sessionID := input.SessionID
 	if sessionID == "" {
@@ -595,6 +623,11 @@ func spawnSessionSynthesis(sessionID, projectID, checkpointKind, checkpointKey, 
 	}
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	// shortcut: no rotation, upgrade if this log ever grows past a few MB.
+	if logFile, err := os.OpenFile(filepath.Join(forgeHome(), ".forge", "synthesize.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
+		defer logFile.Close()
+		cmd.Stderr = logFile
+	}
 	cmd.Stdin = nil
 	_ = startBackground(cmd)
 }

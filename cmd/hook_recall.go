@@ -81,6 +81,11 @@ func loadSessionRecallContext(database *db.DB, projectID, promptText string) ([]
 	if h, err := database.GetDistillationHealth(); err == nil && h.LastStatus == "failed" {
 		distillError = h.LastErrorMessage
 	}
+	if distillError == "" {
+		if n, err := database.StalledSessions(); err == nil && n > 0 {
+			distillError = db.StalledMessage(n)
+		}
+	}
 
 	return principles, summaries, alerts, externalSummaries, findBestPromptRecall(database, projectID, promptText), distillError
 }

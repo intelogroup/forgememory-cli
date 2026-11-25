@@ -682,6 +682,7 @@ func TestHookEventMetadataDerivesStatusWithoutExitCode(t *testing.T) {
 		{"interrupted", map[string]any{"interrupted": true}, "interrupted"},
 		{"timeout", map[string]any{"timedOutAfterMs": float64(120000)}, "timeout"},
 		{"no response", nil, ""},
+		{"mcp content list", []any{map[string]any{"type": "text", "text": "x"}}, "success"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -690,6 +691,21 @@ func TestHookEventMetadataDerivesStatusWithoutExitCode(t *testing.T) {
 				t.Fatalf("status = %q, want %q", status, c.want)
 			}
 		})
+	}
+}
+
+// PostToolUse never fires for a failed call, so PostToolUseFailure is the only
+// record of it, and its payload carries no tool_response.
+func TestHookEventMetadataMarksPostToolUseFailure(t *testing.T) {
+	for payload, want := range map[string]string{
+		`{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","error":"Exit code 1","is_interrupt":false}`: "error",
+		`{"hook_event_name":"PostToolUseFailure","tool_name":"Bash","error":"Interrupted","is_interrupt":true}`:  "interrupted",
+	} {
+		input, _ := parseHookInput(payload, "unknown")
+		status, _, _, _, _, _ := hookEventMetadata(input)
+		if status != want {
+			t.Fatalf("%s: status = %q, want %q", payload, status, want)
+		}
 	}
 }
 

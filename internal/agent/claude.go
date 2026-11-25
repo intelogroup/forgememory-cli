@@ -116,6 +116,20 @@ func setupClaude(home string) (string, error) {
 			},
 		},
 	}
+	postToolUseFailureEntry := map[string]any{
+		"matcher": "*",
+		"hooks": []any{
+			map[string]any{
+				"type":    "command",
+				"command": fmt.Sprintf(`"%s" hook`, forgePath),
+				"async":   true,
+				"env": map[string]string{
+					"FORGE_SOURCE_TOOL": "claude",
+					"FORGE_EVENT_TYPE":  "PostToolUseFailure",
+				},
+			},
+		},
+	}
 	stopEntry := map[string]any{
 		"hooks": []any{
 			map[string]any{
@@ -171,6 +185,8 @@ func setupClaude(home string) (string, error) {
 
 	existing, _ := hooks["PostToolUse"].([]any)
 	hooks["PostToolUse"] = upsertHookArray(existing, postToolUseEntry, "PostToolUse")
+	existing, _ = hooks["PostToolUseFailure"].([]any)
+	hooks["PostToolUseFailure"] = upsertHookArray(existing, postToolUseFailureEntry, "PostToolUseFailure")
 	existing, _ = hooks["UserPromptSubmit"].([]any)
 	hooks["UserPromptSubmit"] = upsertHookArray(existing, userPromptEntry, "UserPromptSubmit")
 	existing, _ = hooks["Stop"].([]any)
@@ -224,7 +240,8 @@ func setupClaude(home string) (string, error) {
 		"If found, they appear as context you can see and act on — no tool call needed.\n\n" +
 		"## Hooks\n\n" +
 		"Forge hooks run automatically. You don't need to do anything — they capture:\n" +
-		"- `PostToolUse` — every tool invocation\n" +
+		"- `PostToolUse` — every tool invocation that returned\n" +
+		"- `PostToolUseFailure` — every tool invocation that failed\n" +
 		"- `Stop` — when the agent finishes responding\n" +
 		"- `SessionEnd` — when the session closes\n" +
 		"- `SessionStart` — auto-injects relevant past lessons\n\n" +

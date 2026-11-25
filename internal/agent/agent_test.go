@@ -196,7 +196,7 @@ func TestSetupClaude_NoDuplicateHooks(t *testing.T) {
 	}
 
 	hooks, _ := settings["hooks"].(map[string]any)
-	for _, event := range []string{"PostToolUse", "UserPromptSubmit", "Stop", "SessionEnd"} {
+	for _, event := range []string{"PostToolUse", "PostToolUseFailure", "UserPromptSubmit", "Stop", "SessionEnd"} {
 		arr, _ := hooks[event].([]any)
 		forgeCount := 0
 		for _, item := range arr {
