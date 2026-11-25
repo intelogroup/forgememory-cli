@@ -68,9 +68,9 @@ irm https://raw.githubusercontent.com/intelogroup/forgememory-cli/main/install.p
 ## Quick Start
 
 ```bash
-forgememo init    # Detect agents and set up hooks
-forgememo start   # Start background daemon
-forgememo status  # Check daemon and memory health
+forge init         # Detect agents and set up hooks
+forge start        # Start background daemon
+forge status       # Check daemon and memory health
 ```
 
 ### Codex capture
@@ -118,6 +118,6 @@ after those gates are met.
 
 ### Supported Providers
 Supported providers include:
-- `forgememo` / `openai` / `anthropic` / `groq` / `nvidia` / `ollama`
+- `gemini` / `openai` / `anthropic` / `groq` / `nvidia` / `ollama`
 - `openrouter` (URL: `https://openrouter.ai/api/v1`)
 - `antigravity` (Gemini CLI backend)

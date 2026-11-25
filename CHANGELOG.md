@@ -6,12 +6,10 @@
 - `forge consolidate`: Mem0-style ADD/UPDATE/DELETE consolidation over distilled principles. Dry run by default, `--apply` writes. Each LLM batch commits in one transaction, invalid decisions are rejected (batch membership, evidence resolution against events/sessions, score clamp), and DELETE expires rather than deletes.
 - Memory schema v8: temporal columns on `principles` (`valid_from`, `valid_until`, `expired_at`, `superseded_by`, `reference_ts`, `source_episodes`), plus `memory_edges` and a `memory_ops` audit trail.
 - `db.UpdatePrincipleContent` and `db.RevivePrincipleIfExpired` route rewrites through the signing/encryption chokepoint; `db.EvidenceExists` resolves cited evidence.
-
 - `forge memory history [<id>] [--json]`: read the `memory_ops` consolidation audit trail.
 - Canonical project identity: `principles.project_key` (schema 11) hashes the git root so two repositories with the same basename no longer share project-scoped memory. Distillation, manual save, and consolidation ADD populate it; hook/MCP/inject/planner match on it with a `project_id` fallback for legacy rows.
 - Opt-in daemon scheduling: `FORGE_CONSOLIDATE_INTERVAL` (e.g. `24h`) runs `consolidate --apply` in a bounded subprocess. Unset by default, and skipped when no inference provider is configured.
 - Incremental consolidation: `principles.last_consolidated_ts` (schema 10) skips rows reviewed within `--recheck-days` (default 30); `--all` re-reviews everything and `--recheck-days 0` limits a run to never-reviewed rows. A batch is marked only when its transaction commits.
-
 - `forge codex-hooks`: installs native Codex hooks (prompt submission, pre/post tool events, transcript import at `Stop` and `SessionEnd`) with `--root` and `--dry-run`; unrelated hooks are preserved and a standalone legacy Forge prompt handler is replaced to avoid duplicate events.
 - Hook outbox: events a hook queues while the daemon is unreachable are replayed at startup, skipping ids already stored so failure detection does not count them twice.
 
