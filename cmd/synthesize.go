@@ -78,7 +78,8 @@ func runSynthesizeSession(args []string) {
 	if err != nil {
 		log.Printf("synthesize-session: principle distillation failed: %v", err)
 		_ = database.RecordDistillationFailure(runAt, time.Since(start), len(events), err.Error(), runAt)
-		// Mark events distilled even when principles fail — the summary was saved
+		// Leave the events undistilled so the daemon retries once the session idles.
+		os.Exit(1)
 	}
 	_ = database.MarkSessionDistilled(*sessionID)
 	_ = database.RecordDistillationSuccess(runAt, time.Since(start), len(events), count, runAt)
