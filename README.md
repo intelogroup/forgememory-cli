@@ -73,6 +73,12 @@ forgememo start   # Start background daemon
 forgememo status  # Check daemon and memory health
 ```
 
+### Codex capture
+
+Run `forge codex-hooks` to install native Codex hooks for prompt submission, available pre- and post-tool events, and transcript import at `Stop` and `SessionEnd`. Use `--root "$HOME/Developer"` to opt into a directory filter, or `--dry-run` to preview the change. Review and trust the new Forge entries in Codex with `/hooks`.
+
+The installer preserves unrelated hooks and replaces a standalone legacy Forge prompt handler to avoid duplicate events. Forge reads user and assistant turns, tool calls, and results from transcripts that Codex makes available. Hook coverage depends on the Codex version, the tool, and whether the client records a transcript. Forge uses its existing secret scrubbing and capture filters. [Codex hooks](https://developers.openai.com/codex/hooks) · [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+
 ## Documentation Reference
 
 ### Configuration Precedence & Caching

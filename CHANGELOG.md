@@ -12,11 +12,19 @@
 - Opt-in daemon scheduling: `FORGE_CONSOLIDATE_INTERVAL` (e.g. `24h`) runs `consolidate --apply` in a bounded subprocess. Unset by default, and skipped when no inference provider is configured.
 - Incremental consolidation: `principles.last_consolidated_ts` (schema 10) skips rows reviewed within `--recheck-days` (default 30); `--all` re-reviews everything and `--recheck-days 0` limits a run to never-reviewed rows. A batch is marked only when its transaction commits.
 
+- `forge codex-hooks`: installs native Codex hooks (prompt submission, pre/post tool events, transcript import at `Stop` and `SessionEnd`) with `--root` and `--dry-run`; unrelated hooks are preserved and a standalone legacy Forge prompt handler is replaced to avoid duplicate events.
+- Hook outbox: events a hook queues while the daemon is unreachable are replayed at startup, skipping ids already stored so failure detection does not count them twice.
+
 ### Fixed
 - Schema 8 migration referenced `expired_at` before the column existed, failing every `Open()` on fresh and v7 databases.
 - Consolidation UPDATE wrote title/narrative without re-signing, so updated principles were dropped by every read path.
 - ADD ignored `inserted`, silently losing duplicate decisions while writing a false ADD audit row.
 - Expiring one side of a conflict pair stranded the peer in `conflicting` forever.
+- The hook ack now fires when the event is stored instead of after transcript ingestion, which could outlast the hook's ack deadline.
+- Distillation checkpoints are keyed by the newest event timestamp, so a resumed session's new events are no longer marked distilled without being read.
+- A failed `DistillCheckpointSummary` deletes its checkpoint; leaving it behind made the next tick mark the session distilled with no principles extracted.
+- A failed tool call arrives as `PostToolUseFailure` (`PostToolUse` only fires for calls that returned), and MCP tools return a content list rather than an object — both were dropped before.
+- Stalled distillation is reported: `doctor` prints FAIL, `health` emits a `distillation_stalled` alert, and MCP status carries `stalled_sessions` with the status downgraded to `stalled`.
 
 ## [0.8.14] - 2026-08-23
 
