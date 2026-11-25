@@ -409,10 +409,13 @@ func printDistillationHealth(database *db.DB, undistilled int) {
 	if err != nil {
 		return
 	}
+	stalled, _ := database.StalledSessions()
 	switch {
 	case h.ConsecutiveFailures >= 3:
 		fmt.Printf("  [FAIL] Distillation: wedged after %d consecutive failures — %s\n", h.ConsecutiveFailures, h.LastErrorMessage)
 		fmt.Printf("         %d events undistilled. Repair: forge doctor --repair, or restart the daemon.\n", undistilled)
+	case stalled > 0:
+		fmt.Printf("  [FAIL] Distillation: stalled — %s\n", db.StalledMessage(stalled))
 	case h.LastStatus == "failed":
 		fmt.Printf("  [WARN] Distillation: last attempt failed — %s\n", h.LastErrorMessage)
 	case h.LastStatus == "" || h.LastStatus == "pending":

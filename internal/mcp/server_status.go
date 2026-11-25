@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/forge/forge/internal/db"
 )
 
 func (s *Server) getDistillationHealth(args map[string]any) ToolResult {
@@ -64,6 +66,13 @@ func (s *Server) getAlerts(args map[string]any) ToolResult {
 			Type:     "undistilled_backlog",
 			Severity: "warning",
 			Message:  fmt.Sprintf("%d undistilled events", undistilled),
+		})
+	}
+	if stalled, err := s.db.StalledSessions(); err == nil && stalled > 0 {
+		alerts = append(alerts, alert{
+			Type:     "distillation_stalled",
+			Severity: "error",
+			Message:  db.StalledMessage(stalled),
 		})
 	}
 	b, _ := json.MarshalIndent(alerts, "", "  ")

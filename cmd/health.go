@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"github.com/forge/forge/internal/db"
 )
 
 func runHealth(args []string) {
@@ -15,6 +17,9 @@ func runHealth(args []string) {
 	status := report.Distillation.LastStatus
 	if status == "" {
 		status = "pending"
+	}
+	if report.Distillation.StalledSessions > 0 && status != "failed" {
+		status = "stalled"
 	}
 	fmt.Println("Distillation Health:")
 	if report.Distillation.LastSuccessAt != "" {
@@ -45,6 +50,9 @@ func healthAlerts(report statusReport) []string {
 	}
 	if report.Distillation.LastErrorMessage != "" {
 		alerts = append(alerts, "last_error: "+truncate(report.Distillation.LastErrorMessage, 120))
+	}
+	if n := report.Distillation.StalledSessions; n > 0 {
+		alerts = append(alerts, "distillation_stalled: "+db.StalledMessage(n))
 	}
 	return alerts
 }

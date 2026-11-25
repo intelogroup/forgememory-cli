@@ -29,6 +29,11 @@ func main() {
 		runInit(os.Args[2:])
 	case "sync-integrations":
 		runSyncIntegrations(os.Args[2:])
+	case "codex-hooks":
+		if err := runCodexHooks(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "cline-import":
 		runClineImport(os.Args[2:])
 	case "start":
@@ -119,6 +124,7 @@ func printUsage() {
  Commands:
    init          Detect agents, create DB, register hooks, install skills
    sync-integrations Refresh Codex/Claude/Gemini MCP and hook integrations
+   codex-hooks   Install native Codex capture hooks with optional directory scope
    cline-import  Import Cline task history as memory events (prompts, turns, tool calls; --since --limit --dry-run)
    start         Start the daemon
    stop          Stop the daemon
