@@ -170,7 +170,7 @@ func observeFailure(event *db.Event) *failureObservation {
 		break
 	}
 	if bestKind == "" {
-		if !hasExitCode {
+		if !hasExitCode && event.Status != "error" {
 			return nil
 		}
 		// Non-zero exit code is authoritative failure evidence on its own,

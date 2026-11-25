@@ -170,6 +170,8 @@ func runDaemon(args []string) {
 		}()
 	}
 
+	go replayOutbox(database)
+
 	// Accept connections
 	var wg sync.WaitGroup
 	go func() {
@@ -252,16 +254,48 @@ func handleConn(conn net.Conn, database *db.DB) {
 		}
 	}
 
+	ack := func(stored error) { _ = ipc.WriteAck(conn, stored) }
 	switch msgType {
 	case "event":
-		handleEventMsg(raw, database)
+		_ = processEventMsg(raw, database, ack)
 	// "query" type reserved for future bidirectional IPC
 	default:
-		handleEventMsg(raw, database)
+		_ = processEventMsg(raw, database, ack)
+	}
+}
+
+// replayOutbox stores events hooks queued while the daemon was unreachable. A
+// hook can also queue an event the daemon did store (its ack deadline passed),
+// so stored IDs are skipped to keep failure detection from counting them twice.
+func replayOutbox(database *db.DB) {
+	n, err := ipc.DrainOutbox(func(payload []byte) error {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &raw); err != nil {
+			return err
+		}
+		var id string
+		_ = json.Unmarshal(raw["id"], &id)
+		stored, err := database.HasEvent(id)
+		if err != nil || stored {
+			return err
+		}
+		return processEventMsg(raw, database, nil)
+	})
+	if err != nil {
+		log.Printf("Outbox replay stopped after %d event(s): %v", n, err)
+	} else if n > 0 {
+		log.Printf("Outbox replay: drained %d event(s)", n)
 	}
 }
 
 func handleEventMsg(raw map[string]json.RawMessage, database *db.DB) {
+	_ = processEventMsg(raw, database, nil)
+}
+
+// processEventMsg stores an event and runs its side effects. onStored, if set,
+// fires as soon as the insert finishes: transcript ingestion can far outlast
+// the hook's ack deadline.
+func processEventMsg(raw map[string]json.RawMessage, database *db.DB, onStored func(error)) error {
 	extract := func(key string) string {
 		v, ok := raw[key]
 		if !ok {
@@ -319,9 +353,13 @@ func handleEventMsg(raw map[string]json.RawMessage, database *db.DB) {
 		event.ProjectID = "unknown"
 	}
 
-	if err := database.InsertEvent(event); err != nil {
+	err := database.InsertEvent(event)
+	if onStored != nil {
+		onStored(err)
+	}
+	if err != nil {
 		log.Printf("Insert event error: %v", err)
-		return
+		return err
 	}
 	captureEvidenceArtifacts(database, event, context)
 	if projectRoot != "" {
@@ -339,6 +377,7 @@ func handleEventMsg(raw map[string]json.RawMessage, database *db.DB) {
 			log.Printf("Ingested %d transcript turns for session %s", n, event.SessionID)
 		}
 	}
+	return nil
 }
 
 type evidenceContext struct {
@@ -501,6 +540,11 @@ var synthesizeCheckpointForSession = func(loopD *distill.Distiller, sessionID, p
 	return loopD.SynthesizeCheckpoint(sessionID, proj, "daemon", checkpointKey, events)
 }
 
+// distillSummaryForSession is a var for the same reason: tests fail it on demand.
+var distillSummaryForSession = func(loopD *distill.Distiller, summary db.SessionSummary, events []db.Event) (int, error) {
+	return loopD.DistillCheckpointSummary(summary, events)
+}
+
 // distillSessionBatch distills one batch of sessions and returns (processed, lastErr, hadWork).
 // Extracted so the loop can call it both on tick and in burst-drain mode.
 func distillSessionBatch(database *db.DB, interval time.Duration, lastCrossSessionRun *time.Time) (int, error, bool) {
@@ -558,17 +602,9 @@ func distillSessionBatch(database *db.DB, interval time.Duration, lastCrossSessi
 	defer lock.Close()
 
 	var lastErr error
+	distilledSessions := 0
 	for _, sessionID := range sessions {
 		proj := ""
-		checkpointKey := sessionID + ":daemon"
-
-		// Check if already processed (fast path)
-		exists, _ := database.HasSessionCheckpoint(checkpointKey)
-		if exists {
-			_ = database.MarkSessionDistilled(sessionID)
-			continue
-		}
-
 		startDistill := time.Now()
 
 		// Load session events
@@ -581,6 +617,17 @@ func distillSessionBatch(database *db.DB, interval time.Duration, lastCrossSessi
 		}
 
 		if len(events) == 0 {
+			_ = database.MarkSessionDistilled(sessionID)
+			continue
+		}
+
+		// Keyed by the newest event so a resumed session gets a fresh checkpoint
+		// instead of having its new events marked distilled unread.
+		checkpointKey := sessionID + ":daemon:" + events[len(events)-1].TS
+
+		// Check if already processed (fast path)
+		exists, _ := database.HasSessionCheckpoint(checkpointKey)
+		if exists {
 			_ = database.MarkSessionDistilled(sessionID)
 			continue
 		}
@@ -620,11 +667,14 @@ func distillSessionBatch(database *db.DB, interval time.Duration, lastCrossSessi
 
 		distilledPrinciples := 0
 		if summary != nil {
-			dpCount, dpErr := loopD.DistillCheckpointSummary(*summary, events)
+			dpCount, dpErr := distillSummaryForSession(loopD, *summary, events)
 			if dpErr != nil {
 				log.Printf("Distillation: session %s DistillCheckpointSummary failed: %v", sessionID, dpErr)
 				lastErr = dpErr
 				_ = database.RecordDistillationFailure(startDistill, time.Since(startDistill), len(events), dpErr.Error(), time.Now().Add(interval))
+				// Otherwise the next tick sees the checkpoint and marks the events
+				// distilled without their principles ever being extracted.
+				_ = database.DeleteSessionCheckpoint(checkpointKey)
 				continue
 			}
 			distilledPrinciples = dpCount
@@ -633,6 +683,7 @@ func distillSessionBatch(database *db.DB, interval time.Duration, lastCrossSessi
 		// Successfully distilled session!
 		_ = database.RecordDistillationSuccess(startDistill, time.Since(startDistill), len(events), distilledPrinciples, time.Now().Add(interval))
 		_ = database.MarkSessionDistilled(sessionID)
+		distilledSessions++
 	}
 
 	// Cross-session synthesis: run periodically (every 30 min).
@@ -657,7 +708,7 @@ func distillSessionBatch(database *db.DB, interval time.Duration, lastCrossSessi
 	if lastErr != nil {
 		log.Printf("Distillation error: %v", lastErr)
 	} else {
-		log.Printf("Distillation cycle complete: processed %d session(s)", len(sessions))
+		log.Printf("Distillation cycle complete: distilled %d of %d session(s)", distilledSessions, len(sessions))
 	}
 	_ = crossSessionCount
 	return len(sessions), lastErr, len(sessions) >= batchLimit
@@ -912,6 +963,7 @@ type statusReport struct {
 	DaemonAddress        string `json:"daemon_address,omitempty"`
 	LastDistilled        string `json:"last_distilled,omitempty"`
 	Distillation         struct {
+		StalledSessions      int    `json:"stalled_sessions,omitempty"`
 		LastRunAt            string `json:"last_run_at,omitempty"`
 		LastSuccessAt        string `json:"last_success_at,omitempty"`
 		LastErrorAt          string `json:"last_error_at,omitempty"`
@@ -954,6 +1006,7 @@ func collectStatusReport() (statusReport, error) {
 	report.Database = database.Path
 	report.Events.Total = total
 	report.Events.Undistilled = undistilled
+	report.Distillation.StalledSessions, _ = database.StalledSessions()
 	report.Principles = principles
 	report.Sessions = sessions
 	report.CrossSessionPatterns = crossPatterns
@@ -1034,6 +1087,9 @@ func statusOutput() {
 		fmt.Printf(" (%d consecutive failures)", report.Distillation.ConsecutiveFailures)
 	}
 	fmt.Println()
+	if n := report.Distillation.StalledSessions; n > 0 {
+		fmt.Printf("  -> stalled: %s. Run 'forge doctor' to diagnose.\n", db.StalledMessage(n))
+	}
 	// A bare "failed (N consecutive failures)" line doesn't say why or what
 	// to do about it — surface the actual error (e.g. the wedged-behind-a-
 	// stale-lock message) directly instead of requiring `forge health` or

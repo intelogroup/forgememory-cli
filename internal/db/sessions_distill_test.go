@@ -179,14 +179,14 @@ func TestUndistilledCompletedSessions_ExcludesUnknown(t *testing.T) {
 	}
 }
 
-func TestUndistilledCompletedSessions_ExcludesAlreadySummarized(t *testing.T) {
+func TestUndistilledCompletedSessions_SummaryDoesNotStrandEvents(t *testing.T) {
 	database := openTestDB(t)
-	const sessionID = "sess-done"
+	const sessionID = "sess-summarized"
 	seedSessionEvents(t, database, sessionID, 4, true)
 	if err := database.InsertSessionSummary(&SessionSummary{
 		SessionID: sessionID,
 		ProjectID: "test-project",
-		Summary:   "done",
+		Summary:   "written by the first Stop",
 	}); err != nil {
 		t.Fatalf("InsertSessionSummary: %v", err)
 	}
@@ -195,10 +195,102 @@ func TestUndistilledCompletedSessions_ExcludesAlreadySummarized(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UndistilledCompletedSessions: %v", err)
 	}
-	for _, sid := range got {
-		if sid == sessionID {
-			t.Fatal("summarized session should be excluded")
-		}
+	if len(got) != 1 || got[0] != sessionID {
+		t.Fatalf("got %v, want the summarized session with undistilled events", got)
+	}
+
+	if err := database.MarkSessionDistilled(sessionID); err != nil {
+		t.Fatalf("MarkSessionDistilled: %v", err)
+	}
+	got, err = database.UndistilledCompletedSessions(10)
+	if err != nil {
+		t.Fatalf("UndistilledCompletedSessions: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %v, want none once distilled", got)
+	}
+
+	// Resuming the session queues it again.
+	insertSessionEvent(t, database, sessionID, "Stop", time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC))
+	got, err = database.UndistilledCompletedSessions(10)
+	if err != nil {
+		t.Fatalf("UndistilledCompletedSessions: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %v, want the resumed session", got)
+	}
+}
+
+// Transcript ingestion runs after the Stop that triggered it, so a marked Stop
+// can be followed by undistilled rows with no boundary event of their own.
+func TestUndistilledCompletedSessions_ReturnsTailAfterMarkedStop(t *testing.T) {
+	database := openTestDB(t)
+	const sessionID = "sess-tail"
+	seedSessionEvents(t, database, sessionID, 2, true)
+	if err := database.MarkSessionDistilled(sessionID); err != nil {
+		t.Fatalf("MarkSessionDistilled: %v", err)
+	}
+	insertSessionEvent(t, database, sessionID, "ModelTurn", time.Date(2026, 1, 1, 13, 0, 0, 0, time.UTC))
+
+	got, err := database.UndistilledCompletedSessions(10)
+	if err != nil {
+		t.Fatalf("UndistilledCompletedSessions: %v", err)
+	}
+	if len(got) != 1 || got[0] != sessionID {
+		t.Fatalf("got %v, want the session with an undistilled tail", got)
+	}
+}
+
+func TestStalledSessions(t *testing.T) {
+	database := openTestDB(t)
+	seedSessionEvents(t, database, "sess-stuck", 2, true)
+	seedSessionEvents(t, database, "sess-no-boundary", 2, false)
+	insertSessionEvent(t, database, "sess-active", "Stop", time.Now().UTC())
+	insertSessionEvent(t, database, "unknown", "Stop", time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+
+	got, err := database.StalledSessions()
+	if err != nil {
+		t.Fatalf("StalledSessions: %v", err)
+	}
+	if got != 1 {
+		t.Fatalf("StalledSessions = %d, want 1", got)
+	}
+
+	if err := database.MarkSessionDistilled("sess-stuck"); err != nil {
+		t.Fatalf("MarkSessionDistilled: %v", err)
+	}
+	got, err = database.StalledSessions()
+	if err != nil {
+		t.Fatalf("StalledSessions: %v", err)
+	}
+	if got != 0 {
+		t.Fatalf("StalledSessions = %d, want 0 once distilled", got)
+	}
+}
+
+func TestDeleteSessionCheckpoint(t *testing.T) {
+	database := openTestDB(t)
+	if err := database.InsertSessionSummary(&SessionSummary{SessionID: "s", ProjectID: "p", CheckpointKey: "s:daemon:1", Summary: "x"}); err != nil {
+		t.Fatalf("InsertSessionSummary: %v", err)
+	}
+	if err := database.DeleteSessionCheckpoint("s:daemon:1"); err != nil {
+		t.Fatalf("DeleteSessionCheckpoint: %v", err)
+	}
+	if exists, err := database.HasSessionCheckpoint("s:daemon:1"); err != nil || exists {
+		t.Fatalf("HasSessionCheckpoint = %v, %v; want removed", exists, err)
+	}
+}
+
+func TestUndistilledCompletedSessions_SkipsActiveSession(t *testing.T) {
+	database := openTestDB(t)
+	insertSessionEvent(t, database, "sess-active", "Stop", time.Now().UTC())
+
+	got, err := database.UndistilledCompletedSessions(10)
+	if err != nil {
+		t.Fatalf("UndistilledCompletedSessions: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %v, want active session skipped", got)
 	}
 }
 

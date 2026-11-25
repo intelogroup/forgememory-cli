@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -87,6 +88,13 @@ func (d *DB) InsertEvent(e *Event) error {
 		e.ID, e.TS, e.TraceID, e.SpanID, e.ParentSpanID, e.Sequence, e.DurationMS, e.Status, e.ExitCode, e.Model, e.TaskID, e.CWD, e.GitBranch, e.GitCommit, e.Files, e.TranscriptPath, e.SessionID, e.ProjectID, e.SourceTool, e.EventType, e.ToolName, e.Payload,
 	)
 	return err
+}
+
+// HasEvent reports whether an event with this ID is already stored.
+func (d *DB) HasEvent(id string) (bool, error) {
+	var count int
+	err := d.conn.QueryRow(`SELECT COUNT(*) FROM events WHERE id = ?`, id).Scan(&count)
+	return count > 0, err
 }
 
 // UndistilledEvents returns events that haven't been processed.
@@ -242,22 +250,52 @@ func (d *DB) SearchEventsByProject(projectID, query string, limit int) ([]Event,
 	return events, rows.Err()
 }
 
-// UndistilledCompletedSessions returns session IDs that have a boundary event
-// (Stop/SessionEnd/AfterAgent) but no checkpoint summary yet. These are sessions
-// that have ended and are ready for distillation. Returns at most `limit` sessions.
+// sessionQuietWindow keeps distillation off a session still in use: Stop fires
+// every turn, so a boundary event alone doesn't mean the session is done.
+const sessionQuietWindow = 30 * time.Minute
+
+// stalledAfter is how long a session can sit idle with undistilled events before
+// that counts as a fault: the daemon should take it within minutes of the quiet
+// window ending.
+const stalledAfter = 2 * time.Hour
+
+// idleSessionsSQL selects sessions idle since the bound cutoff with events left
+// to distill. The boundary event is checked across the whole session, not just
+// undistilled rows: transcript rows land after a Stop has already been marked.
+const idleSessionsSQL = `SELECT session_id FROM events
+	WHERE session_id != 'unknown'
+	  AND session_id IN (SELECT session_id FROM events WHERE distilled = 0)
+	GROUP BY session_id
+	HAVING SUM(event_type IN ('Stop','SessionEnd','AfterAgent')) > 0 AND MAX(ts) < ?`
+
+// StalledSessions counts sessions the daemon should have distilled by now. Last
+// attempt status can't show this: a success on any other session hides it.
+func (d *DB) StalledSessions() (int, error) {
+	var count int
+	err := d.conn.QueryRow(
+		`SELECT COUNT(*) FROM (`+idleSessionsSQL+`)`,
+		time.Now().UTC().Add(-stalledAfter).Format(time.RFC3339),
+	).Scan(&count)
+	return count, err
+}
+
+// StalledMessage describes a StalledSessions count for health output.
+func StalledMessage(sessions int) string {
+	return fmt.Sprintf("%d session(s) idle over %s with undistilled events", sessions, stalledAfter)
+}
+
+// UndistilledCompletedSessions returns session IDs with a boundary event
+// (Stop/SessionEnd/AfterAgent), undistilled events, and no activity for
+// sessionQuietWindow. A summary doesn't exclude a session: the first Stop writes
+// one, which would otherwise strand every later event. Returns at most `limit`
+// sessions.
 func (d *DB) UndistilledCompletedSessions(limit int) ([]string, error) {
 	if limit <= 0 {
 		limit = 10
 	}
 	rows, err := d.conn.Query(
-		`SELECT DISTINCT e.session_id FROM events e
-		 WHERE e.event_type IN ('Stop','SessionEnd','AfterAgent')
-		   AND e.session_id NOT IN (
-		     SELECT session_id FROM session_summaries
-		     WHERE session_id != ''
-		   )
-		   AND e.session_id != 'unknown'
-		 ORDER BY e.ts DESC LIMIT ?`, limit,
+		idleSessionsSQL+` ORDER BY MAX(ts) DESC LIMIT ?`,
+		time.Now().UTC().Add(-sessionQuietWindow).Format(time.RFC3339), limit,
 	)
 	if err != nil {
 		return nil, err

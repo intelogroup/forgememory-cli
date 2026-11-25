@@ -416,6 +416,26 @@ func TestObserveFailure_NonZeroExitCodeFlagsFailureWithoutKnownPattern(t *testin
 	}
 }
 
+func TestObserveFailure_ErrorStatusFlagsFailureWithoutExitCode(t *testing.T) {
+	// PostToolUseFailure carries an error string and no exit_code; the hook
+	// records status=error, which is evidence enough on its own.
+	event := &db.Event{
+		SessionID:  "sess-status",
+		ProjectID:  "api-service",
+		SourceTool: "claude",
+		ToolName:   "Bash",
+		Status:     "error",
+		Payload:    `{"hook_event_name":"PostToolUseFailure","tool_input":{"command":"./deploy.sh"},"error":"step 3 did not complete as expected"}`,
+	}
+	obs := observeFailure(event)
+	if obs == nil {
+		t.Fatal("expected status=error to be flagged as a failure")
+	}
+	if obs.ErrorKind != "tool_error" {
+		t.Fatalf("ErrorKind = %q, want tool_error", obs.ErrorKind)
+	}
+}
+
 func TestCommandFamily_IgnoresPathLikeText(t *testing.T) {
 	if got := commandFamily("/tmp/api-service"); got != "" {
 		t.Fatalf("commandFamily(path) = %q, want empty", got)

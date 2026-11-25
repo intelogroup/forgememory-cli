@@ -5,11 +5,26 @@ package ipc
 import (
 	"encoding/json"
 	"net"
+	"os"
 	"testing"
 	"time"
 )
 
+// isolateHome points socketPath at a throwaway home. Listen unlinks whatever is
+// at that path, so running against the real home disconnects the live daemon.
+// Not t.TempDir: its long path can exceed the unix socket path limit.
+func isolateHome(t *testing.T) {
+	t.Helper()
+	home, err := os.MkdirTemp("", "fg")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+}
+
 func TestListenAndSend(t *testing.T) {
+	isolateHome(t)
 	ln, addr, err := Listen()
 	if err != nil {
 		t.Fatalf("Listen failed: %v", err)
@@ -52,6 +67,7 @@ func TestListenAndSend(t *testing.T) {
 }
 
 func TestSendFailsSilentlyWhenDaemonDown(t *testing.T) {
+	isolateHome(t)
 	// Remove any existing socket
 	sockPath := socketPath()
 	_ = removeSocket(sockPath)
@@ -93,6 +109,7 @@ func containsHelper(s, substr string) bool {
 }
 
 func TestListenAcceptsConnections(t *testing.T) {
+	isolateHome(t)
 	ln, addr, err := Listen()
 	if err != nil {
 		t.Fatalf("Listen failed: %v", err)
@@ -108,6 +125,7 @@ func TestListenAcceptsConnections(t *testing.T) {
 }
 
 func TestIsDaemonAlive(t *testing.T) {
+	isolateHome(t)
 	ln, _, err := Listen()
 	if err != nil {
 		t.Fatalf("Listen failed: %v", err)

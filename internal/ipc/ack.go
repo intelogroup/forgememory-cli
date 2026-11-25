@@ -6,6 +6,16 @@ import (
 	"net"
 )
 
+// WriteAck tells a hook whether its event was stored, so it only falls back to
+// the outbox when the event would otherwise be lost.
+func WriteAck(conn net.Conn, stored error) error {
+	ack := map[string]string{"type": "ack", "status": "accepted"}
+	if stored != nil {
+		ack = map[string]string{"type": "ack", "status": "rejected", "error": stored.Error()}
+	}
+	return json.NewEncoder(conn).Encode(ack)
+}
+
 func awaitAck(conn net.Conn) error {
 	var ack struct {
 		Type   string `json:"type"`
