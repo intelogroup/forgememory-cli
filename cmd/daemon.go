@@ -81,7 +81,7 @@ func runDaemon(args []string) {
 	}
 	if lockFile != nil {
 		defer lockFile.Close()
-		defer os.Remove(lockFile.Name())
+		defer releaseDaemonState(os.Getpid())
 	}
 
 	// Open database
@@ -228,9 +228,7 @@ func runDaemon(args []string) {
 	log.Println("Shutting down...")
 	_ = ln.Close()
 	wg.Wait()
-	cleanAddr()
-	cleanPID()
-	cleanLock()
+	releaseDaemonState(os.Getpid())
 	log.Println("Forge daemon stopped.")
 }
 
@@ -1169,6 +1167,18 @@ func isPIDLockStale(lockPath string) bool {
 	return foreign
 }
 
+// releaseDaemonState removes only the state files that still belong to pid, so
+// an exiting daemon cannot delete its replacement's lock.
+func releaseDaemonState(pid int) {
+	if readLockPID(daemonLockPath()) == pid {
+		cleanLock()
+	}
+	if readPID() == pid {
+		cleanPID()
+		cleanAddr()
+	}
+}
+
 // cleanLock removes the daemon lock file.
 func cleanLock() {
 	_ = os.Remove(daemonLockPath())
@@ -1317,9 +1327,16 @@ func cleanSocket() {
 	_ = os.Remove(socketPath)
 }
 
-// isStaleSocket checks whether the socket file exists.
+// isStaleSocket reports a socket file that nothing is listening on.
 func isStaleSocket() bool {
 	socketPath := filepath.Join(forgeHome(), ".forge", "forge.sock")
-	_, err := os.Stat(socketPath)
-	return err == nil
+	if _, err := os.Stat(socketPath); err != nil {
+		return false
+	}
+	conn, err := net.DialTimeout("unix", socketPath, 500*time.Millisecond)
+	if err != nil {
+		return true
+	}
+	conn.Close()
+	return false
 }

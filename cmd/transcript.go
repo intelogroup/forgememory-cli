@@ -105,6 +105,13 @@ func insertTranscriptTurn(database *db.DB, parent db.Event, previousSpan *string
 		return false, nil
 	}
 	spanID := transcriptSpanID(parent.TraceID, lineNumber, line)
+	// Stored on an earlier Stop event: skip before the costly scrub and insert.
+	if stored, err := database.HasEvent(spanID); err != nil {
+		return false, fmt.Errorf("check transcript line %d: %w", lineNumber, err)
+	} else if stored {
+		*previousSpan = spanID
+		return false, nil
+	}
 	ts := stringValue(raw["timestamp"])
 	if ts == "" {
 		ts = parent.TS

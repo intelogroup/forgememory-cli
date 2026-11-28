@@ -80,13 +80,16 @@ func DrainOutbox(send func([]byte) error) (int, error) {
 	for _, name := range names {
 		path := filepath.Join(dir, name)
 		payload, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue // another drainer took it
+		}
 		if err != nil {
 			return drained, fmt.Errorf("read outbox message %s: %w", name, err)
 		}
 		if err := send(payload); err != nil {
 			return drained, fmt.Errorf("replay outbox message %s: %w", name, err)
 		}
-		if err := os.Remove(path); err != nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return drained, fmt.Errorf("remove outbox message %s: %w", name, err)
 		}
 		drained++
