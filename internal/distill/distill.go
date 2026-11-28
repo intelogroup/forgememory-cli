@@ -1173,7 +1173,8 @@ func (d *Distiller) callOpenAI(prompt string) (string, error) {
 		delete(body, "max_tokens")
 		body["max_completion_tokens"] = 16384 // headroom for reasoning tokens
 	}
-	if d.config.Provider == ProviderOpenAI && strings.Contains(strings.ToLower(prompt), "json") {
+	// json_object mode cannot return a bare array, so only prompts asking for an object get it.
+	if d.config.Provider == ProviderOpenAI && strings.Contains(strings.ToLower(prompt), "json object") {
 		body["response_format"] = map[string]string{"type": "json_object"}
 	}
 	jsonBody, _ := json.Marshal(body)
