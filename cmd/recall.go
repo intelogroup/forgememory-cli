@@ -81,6 +81,10 @@ func runRecall(args []string) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+	// Expiry of unused lessons reads use_count, so a lesson shown here counts as used (MCP recall does the same).
+	for _, p := range recall.ReadablePrinciples(resp) {
+		_ = database.IncrementPrincipleUsage(p.ID)
+	}
 	if parsed.json {
 		b, _ := json.MarshalIndent(map[string]any{
 			"schema_version": "1",
