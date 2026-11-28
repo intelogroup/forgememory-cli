@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -1616,6 +1617,8 @@ func (d *Distiller) parsePrinciples(response string, projectID, projectKey strin
 	}
 
 	if err := json.Unmarshal([]byte(response), &raw); err != nil {
+		// No error: the batch must still be marked distilled (#38). Reply text is not logged, it can hold private data.
+		log.Printf("Distillation: unreadable model reply (%d bytes), lessons lost for project %s: %v", len(response), projectID, err)
 		return nil, nil
 	}
 
