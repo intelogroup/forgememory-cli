@@ -32,15 +32,16 @@ func runStop(args []string) {
 	if pid > 0 {
 		if err := killProcess(pid); err != nil {
 			fmt.Fprintf(os.Stderr, "  Warning: could not kill daemon (pid %d): %v\n", pid, err)
+			return
 		}
 	}
 
-	// Clean up daemon state regardless of whether the process was alive.
-	// This handles both normal shutdown and the stale state case where
-	// the process crashed/force-killed but left behind addr/pid/lock files.
-	cleanAddr()
-	cleanPID()
-	cleanLock()
-	cleanSocket()
+	// A supervisor forge doesn't know about may already have respawned the
+	// daemon, so remove only what is stale, never the replacement's files.
+	cleanStaleDaemonState()
+	if next := readPID(); next > 0 && next != pid && isProcessAlive(next) {
+		fmt.Printf("  Daemon stopped, but a supervisor started a new one (pid %d).\n", next)
+		return
+	}
 	fmt.Println("  Daemon stopped.")
 }

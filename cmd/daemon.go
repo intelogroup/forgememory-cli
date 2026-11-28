@@ -1327,9 +1327,16 @@ func cleanSocket() {
 	_ = os.Remove(socketPath)
 }
 
-// isStaleSocket checks whether the socket file exists.
+// isStaleSocket reports a socket file that nothing is listening on.
 func isStaleSocket() bool {
 	socketPath := filepath.Join(forgeHome(), ".forge", "forge.sock")
-	_, err := os.Stat(socketPath)
-	return err == nil
+	if _, err := os.Stat(socketPath); err != nil {
+		return false
+	}
+	conn, err := net.DialTimeout("unix", socketPath, 500*time.Millisecond)
+	if err != nil {
+		return true
+	}
+	conn.Close()
+	return false
 }
