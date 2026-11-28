@@ -735,6 +735,9 @@ func (d *Distiller) SynthesizeCheckpoint(sessionID, projectID, checkpointKind, c
 	return summary, nil
 }
 
+// About 75k tokens: inside every current model's context.
+const maxSessionPromptChars = 300_000
+
 func (d *Distiller) buildSessionPrompt(events []db.Event) string {
 	var sb strings.Builder
 	if d.sessionContext != "" {
@@ -749,8 +752,18 @@ func (d *Distiller) buildSessionPrompt(events []db.Event) string {
 	sb.WriteString("- keywords: Array of 3-5 key technical terms, libraries, frameworks, or concepts from this session (e.g. [\"sqlite\", \"fts5\", \"go\", \"migration\"]). These will be used to recall this session later when relevant topics come up.\n\n")
 	sb.WriteString("A Stop line with real text (not \"session boundary\") is the assistant's own final message for that turn — treat it as the assistant's stated reasoning, not independently verified fact.\n\n")
 	sb.WriteString("Session events:\n")
-	for i, e := range events {
-		sb.WriteString(fmt.Sprintf("%d. [%s] %s (%s): %s\n", i+1, shortTS(e.TS), e.EventType, e.ToolName, summarizeEventPayload(e)))
+	// shortcut: a long session keeps only its newest events; summarize in chunks if older work turns out to matter.
+	var lines []string
+	for i, size := len(events)-1, 0; i >= 0; i-- {
+		e := events[i]
+		line := fmt.Sprintf("%d. [%s] %s (%s): %s\n", i+1, shortTS(e.TS), e.EventType, e.ToolName, summarizeEventPayload(e))
+		if size += len(line); size > maxSessionPromptChars {
+			break
+		}
+		lines = append(lines, line)
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		sb.WriteString(lines[i])
 	}
 	sb.WriteString("\nReturn ONLY the JSON object, no other text.\n")
 	return sb.String()
