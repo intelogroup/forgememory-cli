@@ -81,7 +81,7 @@ func runDaemon(args []string) {
 	}
 	if lockFile != nil {
 		defer lockFile.Close()
-		defer os.Remove(lockFile.Name())
+		defer releaseDaemonState(os.Getpid())
 	}
 
 	// Open database
@@ -228,9 +228,7 @@ func runDaemon(args []string) {
 	log.Println("Shutting down...")
 	_ = ln.Close()
 	wg.Wait()
-	cleanAddr()
-	cleanPID()
-	cleanLock()
+	releaseDaemonState(os.Getpid())
 	log.Println("Forge daemon stopped.")
 }
 
@@ -1167,6 +1165,18 @@ func isPIDLockStale(lockPath string) bool {
 	}
 	_, _, foreign := lockOwnerIdentity(lockPath)
 	return foreign
+}
+
+// releaseDaemonState removes only the state files that still belong to pid, so
+// an exiting daemon cannot delete its replacement's lock.
+func releaseDaemonState(pid int) {
+	if readLockPID(daemonLockPath()) == pid {
+		cleanLock()
+	}
+	if readPID() == pid {
+		cleanPID()
+		cleanAddr()
+	}
 }
 
 // cleanLock removes the daemon lock file.

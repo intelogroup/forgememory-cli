@@ -9,8 +9,11 @@ import (
 	"time"
 )
 
-// killProcess sends SIGTERM to the given PID, waits up to 3 seconds for
-// graceful exit, then falls back to SIGKILL.
+var killGrace = 10 * time.Second
+
+// killProcess sends SIGTERM to the given PID, waits up to killGrace for it to
+// exit, then falls back to SIGKILL. The daemon is usually not our child, so
+// Wait alone returns at once; poll instead.
 func killProcess(pid int) error {
 	proc, err := os.FindProcess(pid)
 	if err != nil {
@@ -19,18 +22,24 @@ func killProcess(pid int) error {
 	if err := proc.Signal(syscall.SIGTERM); err != nil {
 		return nil // process already gone
 	}
-	done := make(chan struct{})
-	go func() {
-		proc.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-time.After(3 * time.Second):
-		_ = proc.Kill()
+	go func() { _, _ = proc.Wait() }() // reaps it if it is our child
+	if waitForExit(pid, killGrace) {
 		return nil
 	}
+	_ = proc.Kill()
+	if !waitForExit(pid, 2*time.Second) {
+		return fmt.Errorf("process %d survived SIGKILL", pid)
+	}
+	return nil
+}
+
+func waitForExit(pid int, limit time.Duration) bool {
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if !isProcessAlive(pid) {
+			return true
+		}
+	}
+	return !isProcessAlive(pid)
 }
 
 // isProcessAlive checks whether a process with the given PID exists.
