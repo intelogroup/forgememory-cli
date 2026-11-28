@@ -25,6 +25,9 @@ const (
 	candidatesPerRanking = 50
 	rrfK                 = 60
 	keywordWeight        = 0.25
+	// Only the best keyword hits join a vector ranking: deeper ones crowded out
+	// reworded matches as the store grew.
+	keywordCandidates = 3
 )
 
 // Embedder is the part of embed.Client recall needs.
@@ -268,6 +271,10 @@ func fuse(vector, keyword []db.RecallKey) []db.RecallKey {
 			}
 			scores[key] += weight / float64(rrfK+rank+1)
 		}
+	}
+	// Without vectors keywords are the whole result, so keep all of them.
+	if len(vector) > 0 && len(keyword) > keywordCandidates {
+		keyword = keyword[:keywordCandidates]
 	}
 	add(vector, 1)
 	add(keyword, keywordWeight)
