@@ -59,7 +59,7 @@ func runDistill(args []string) {
 	database, err := db.Open("")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		exitReleasingLock(1)
 	}
 	defer database.Close()
 
@@ -81,7 +81,7 @@ func runDistill(args []string) {
 	events, err := database.UndistilledEvents(limit)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		exitReleasingLock(1)
 	}
 
 	if len(events) == 0 {
@@ -104,7 +104,7 @@ func runDistill(args []string) {
 		for i, hint := range distill.DiagnosticHints(cfg, err) {
 			fmt.Fprintf(os.Stderr, "  %d. %s\n", i+1, hint)
 		}
-		os.Exit(1)
+		exitReleasingLock(1)
 	}
 	if count == 0 {
 		fmt.Println("Not enough undistilled events to extract principles yet (need 3+ related events).")
@@ -145,7 +145,7 @@ func runDistillDrain(d *distill.Distiller, database *db.DB, cfg distill.Config, 
 				return
 			}
 			fmt.Fprintf(os.Stderr, "Drain error: %s\n", distill.UserMessage(err))
-			os.Exit(1)
+			exitReleasingLock(1)
 		}
 		if count == 0 {
 			// DistillBatch: 0 principles — events may still be undistilled (LLM
@@ -186,7 +186,7 @@ func runDistillDrain(d *distill.Distiller, database *db.DB, cfg distill.Config, 
 		// stall from a successful drain. Mirrors the err != nil path above.
 		fmt.Fprintf(os.Stderr, "Drain stalled. %d total principle(s) distilled. %d events remaining.\n",
 			totalPrinciples, finalRemaining)
-		os.Exit(1)
+		exitReleasingLock(1)
 	}
 	fmt.Printf("Drain complete. %d total principle(s) distilled. %d events remaining.\n",
 		totalPrinciples, finalRemaining)
@@ -215,4 +215,10 @@ func hasExplicitInferenceProviderConfig() bool {
 		return false
 	}
 	return cfg.Provider != "" || cfg.APIKey != ""
+}
+
+// exitReleasingLock exits after removing the distill lock: os.Exit skips the deferred cleanDistillLock.
+func exitReleasingLock(code int) {
+	cleanDistillLock()
+	os.Exit(code)
 }
