@@ -1786,6 +1786,10 @@ func firstNonEmptyString(values ...string) string {
 // from agent context. Errors are logged by the caller; this function returns
 // the first error encountered.
 func (d *Distiller) detectAndMarkConflicts(newPrinciples []db.Principle) error {
+	// Off unless asked for: models flag non-contradicting lessons, and a flag hides them.
+	if os.Getenv("FORGE_CONFLICT_DETECTION") != "1" {
+		return nil
+	}
 	if d.db == nil {
 		return nil
 	}

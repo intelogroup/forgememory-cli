@@ -1081,6 +1081,7 @@ func TestBuildConflictPrompt_ContainsPrincipleIDs(t *testing.T) {
 }
 
 func TestDetectAndMarkConflicts_NilDB(t *testing.T) {
+	t.Setenv("FORGE_CONFLICT_DETECTION", "1")
 	d := &Distiller{db: nil, config: Config{}}
 	// Should return nil immediately without panicking.
 	if err := d.detectAndMarkConflicts([]db.Principle{{ID: "x"}}); err != nil {
@@ -1089,6 +1090,7 @@ func TestDetectAndMarkConflicts_NilDB(t *testing.T) {
 }
 
 func TestDetectAndMarkConflicts_NoExistingPrinciples(t *testing.T) {
+	t.Setenv("FORGE_CONFLICT_DETECTION", "1")
 	database, err := db.Open(t.TempDir() + "/test.db")
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -1111,6 +1113,7 @@ func TestDetectAndMarkConflicts_NoExistingPrinciples(t *testing.T) {
 }
 
 func TestDetectAndMarkConflicts_MarksFromLLMResponse(t *testing.T) {
+	t.Setenv("FORGE_CONFLICT_DETECTION", "1")
 	database, err := db.Open(t.TempDir() + "/test.db")
 	if err != nil {
 		t.Fatalf("Open: %v", err)
