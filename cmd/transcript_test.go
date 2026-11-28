@@ -31,8 +31,8 @@ func TestIngestTranscriptNormalizesTurnsAndDeduplicates(t *testing.T) {
 		t.Fatalf("ingestTranscript count=%d err=%v, want 3", count, err)
 	}
 	count, err = ingestTranscript(database, parent)
-	if err != nil || count != 3 {
-		t.Fatalf("retry ingestTranscript count=%d err=%v, want 3 idempotent inserts", count, err)
+	if err != nil || count != 0 {
+		t.Fatalf("retry ingestTranscript count=%d err=%v, want 0 new inserts", count, err)
 	}
 	events, err := database.TraceEvents("trace-1", 20)
 	if err != nil {
