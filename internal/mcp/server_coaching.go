@@ -18,7 +18,7 @@ func (s *Server) getActiveFailures(args map[string]any) ToolResult {
 		return toolError("Failed to get active failures: " + err.Error())
 	}
 
-	text := fmt.Sprintf("## Active Failures: %s\n\n", projectID)
+	text := fmt.Sprintf("## Active Failures: %s\n\n", projectLabel(projectID))
 	if len(alerts) == 0 {
 		text += "No active failures.\n"
 	} else {
