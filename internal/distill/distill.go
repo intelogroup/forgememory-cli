@@ -608,15 +608,23 @@ func (d *Distiller) SynthesizeCrossSession(projectID string, summaryCount int) (
 	if limit <= 0 {
 		limit = 5
 	}
-	summaries, err := d.db.GetRecentSessionSummariesByProject(projectID, limit+10)
+	summaries, err := d.db.GetRecentSessionSummariesByProject(projectID, (limit+10)*4)
 	if err != nil {
 		return 0, fmt.Errorf("get session summaries: %w", err)
 	}
+	// Checkpoints of one session are not separate sessions: keep the newest per session.
+	summaries = latestSummaryPerSession(summaries)
 	if len(summaries) < 3 {
 		return 0, nil
 	}
 	if len(summaries) > limit {
 		summaries = summaries[:limit]
+	}
+	// The daemon reruns every 30 min; with no summary newer than the last pattern the
+	// LLM would only paraphrase the same patterns again.
+	if last, err := d.db.RecentCrossSessionPatternsByProject(projectID, 1); err == nil &&
+		len(last) > 0 && last[0].TS >= summaries[0].TS {
+		return 0, nil
 	}
 
 	prompt := d.buildCrossSessionPrompt(summaries)
@@ -638,6 +646,20 @@ func (d *Distiller) SynthesizeCrossSession(projectID string, summaryCount int) (
 		count++
 	}
 	return count, nil
+}
+
+// latestSummaryPerSession keeps the first (newest, input is ts DESC) summary of each session.
+func latestSummaryPerSession(summaries []db.SessionSummary) []db.SessionSummary {
+	seen := make(map[string]bool, len(summaries))
+	out := summaries[:0:0]
+	for _, s := range summaries {
+		if seen[s.SessionID] {
+			continue
+		}
+		seen[s.SessionID] = true
+		out = append(out, s)
+	}
+	return out
 }
 
 func (d *Distiller) buildCrossSessionPrompt(summaries []db.SessionSummary) string {
@@ -692,8 +714,10 @@ func (d *Distiller) parseCrossSessionPatterns(response, projectID string, summar
 		}
 
 		sessionIDs := make([]string, 0, len(r.EvidenceSessionIndices))
+		seen := map[string]bool{}
 		for _, idx := range r.EvidenceSessionIndices {
-			if idx >= 0 && idx < len(summaries) {
+			if idx >= 0 && idx < len(summaries) && !seen[summaries[idx].SessionID] {
+				seen[summaries[idx].SessionID] = true
 				sessionIDs = append(sessionIDs, summaries[idx].SessionID)
 			}
 		}

@@ -816,7 +816,7 @@ func (s *Server) getCrossSessionPatterns(args map[string]any) ToolResult {
 		return toolError("Failed to get cross-session patterns: " + err.Error())
 	}
 
-	text := fmt.Sprintf("## Cross-Session Patterns: %s\n\n", projectID)
+	text := fmt.Sprintf("## Cross-Session Patterns: %s\n\n", projectLabel(projectID))
 
 	if len(patterns) == 0 {
 		text += "No cross-session patterns yet. Patterns are generated automatically after enough session summaries are collected (minimum 3 related sessions).\n"
@@ -1084,7 +1084,11 @@ func cleanProjectID(id string) string {
 }
 
 func projectIDFromArgs(args map[string]any) string {
-	if projectID := stringFromArgs(args, "project_id"); projectID != "" {
+	projectID := stringFromArgs(args, "project_id")
+	if projectID == "*" {
+		return "" // all projects: DB readers treat "" as unscoped; "*" was matched literally and found nothing
+	}
+	if projectID != "" {
 		if cleaned := cleanProjectID(projectID); cleaned != "" {
 			return cleaned
 		}
@@ -1146,4 +1150,12 @@ func (s *Server) getInjectPrinciples(args map[string]any) ToolResult {
 	return ToolResult{
 		Content: []ToolContent{{Type: "text", Text: enhancedPrompt}},
 	}
+}
+
+// projectLabel names the scope in tool headers; "" means all projects.
+func projectLabel(projectID string) string {
+	if projectID == "" {
+		return "all projects"
+	}
+	return projectID
 }

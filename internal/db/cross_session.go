@@ -106,7 +106,7 @@ func (d *DB) UnSynthesizedPatterns(limit int) ([]CrossSessionPattern, error) {
 func (d *DB) ProjectIDsWithEnoughSessions(minSessions int) ([]string, error) {
 	rows, err := d.conn.Query(
 		`SELECT project_id FROM session_summaries
-		 GROUP BY project_id HAVING COUNT(*) >= ?
+		 GROUP BY project_id HAVING COUNT(DISTINCT session_id) >= ?
 		 ORDER BY MAX(ts) DESC`, minSessions,
 	)
 	if err != nil {
