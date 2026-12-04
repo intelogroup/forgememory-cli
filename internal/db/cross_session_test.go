@@ -157,3 +157,26 @@ func TestProjectIDsWithEnoughSessions_MinThreshold(t *testing.T) {
 		t.Fatal("proj-low should be below min threshold")
 	}
 }
+
+func TestProjectIDsWithEnoughSessions_CountsDistinctSessions(t *testing.T) {
+	database, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer database.Close()
+	for i := 0; i < 6; i++ { // six checkpoints of one session
+		if err := database.InsertSessionSummary(&SessionSummary{SessionID: "one", ProjectID: "proj-one",
+			CheckpointKind: "checkpoint", CheckpointKey: fmt.Sprintf("cp-%d", i), Summary: "x"}); err != nil {
+			t.Fatalf("InsertSessionSummary: %v", err)
+		}
+	}
+	got, err := database.ProjectIDsWithEnoughSessions(5)
+	if err != nil {
+		t.Fatalf("ProjectIDsWithEnoughSessions: %v", err)
+	}
+	for _, p := range got {
+		if p == "proj-one" {
+			t.Fatalf("one session with 6 checkpoints counted as 5+ sessions")
+		}
+	}
+}

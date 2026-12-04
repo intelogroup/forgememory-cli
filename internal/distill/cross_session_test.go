@@ -138,3 +138,80 @@ func TestSynthesizeCrossSession_InsertsPatterns(t *testing.T) {
 		t.Fatal("expected patterns in DB")
 	}
 }
+
+func openCrossSessionTestDB(t *testing.T) (*db.DB, *atomic.Int32) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	srv, calls := crossSessionMockServer(t)
+	t.Setenv("FORGE_PROVIDER", "ollama")
+	t.Setenv("FORGE_BASE_URL", srv.URL)
+	t.Setenv("FORGE_API_KEY", "")
+	t.Setenv("FORGE_MODEL", "test")
+	database, err := db.Open("")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { database.Close() })
+	return database, calls
+}
+
+// Checkpoints of one long session must not pass as "3 sessions" (2026-12-04: one
+// session produced 8 patterns each claiming "Evidence: 3 sessions").
+func TestSynthesizeCrossSession_CheckpointsOfOneSessionAreNotCrossSession(t *testing.T) {
+	database, calls := openCrossSessionTestDB(t)
+	for i := 0; i < 5; i++ {
+		if err := database.InsertSessionSummary(&db.SessionSummary{
+			SessionID: "one-long-session", ProjectID: "p", CheckpointKind: "checkpoint",
+			CheckpointKey: fmt.Sprintf("cp-%d", i), Summary: "same work",
+		}); err != nil {
+			t.Fatalf("InsertSessionSummary: %v", err)
+		}
+	}
+	n, err := New(database, LoadConfig()).SynthesizeCrossSession("p", 5)
+	if err != nil {
+		t.Fatalf("SynthesizeCrossSession: %v", err)
+	}
+	if n != 0 || calls.Load() != 0 {
+		t.Fatalf("inserted=%d llmCalls=%d, want 0/0 for a single session", n, calls.Load())
+	}
+}
+
+// The daemon reruns synthesis every 30 min; an unchanged summary window must not
+// add another paraphrase of the same patterns (17830 patterns accumulated).
+func TestSynthesizeCrossSession_SkipsUnchangedWindow(t *testing.T) {
+	database, calls := openCrossSessionTestDB(t)
+	for i := 0; i < 5; i++ {
+		if err := database.InsertSessionSummary(&db.SessionSummary{
+			SessionID: fmt.Sprintf("sess-%d", i), ProjectID: "p", Summary: "work",
+		}); err != nil {
+			t.Fatalf("InsertSessionSummary: %v", err)
+		}
+	}
+	d := New(database, LoadConfig())
+	if _, err := d.SynthesizeCrossSession("p", 5); err != nil {
+		t.Fatalf("first run: %v", err)
+	}
+	before, _ := database.CrossSessionPatternCount()
+	n, err := d.SynthesizeCrossSession("p", 5)
+	if err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	after, _ := database.CrossSessionPatternCount()
+	if n != 0 || after != before || calls.Load() != 1 {
+		t.Fatalf("second run inserted=%d patterns %d->%d llmCalls=%d, want no new work", n, before, after, calls.Load())
+	}
+}
+
+func TestParseCrossSessionPatterns_DedupesEvidenceSessions(t *testing.T) {
+	d := &Distiller{}
+	summaries := []db.SessionSummary{{SessionID: "s0"}, {SessionID: "s0"}, {SessionID: "s0"}}
+	got, err := d.parseCrossSessionPatterns(`[{"pattern":"x","pattern_type":"workflow","confidence":1,"evidence_session_indices":[0,1,2]}]`, "p", summaries)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("parse: %v len=%d", err, len(got))
+	}
+	var ids []string
+	_ = json.Unmarshal([]byte(got[0].EvidenceSessionIDs), &ids)
+	if len(ids) != 1 {
+		t.Fatalf("evidence = %v, want one distinct session", ids)
+	}
+}
