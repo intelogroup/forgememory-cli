@@ -730,3 +730,33 @@ func TestMCPValidationConstraints(t *testing.T) {
 		t.Errorf("unexpected error for inject_principles with arguments: %s", result.Content[0].Text)
 	}
 }
+
+func TestWildcardProjectReadsAllProjects(t *testing.T) {
+	database := openTestDB(t)
+	server := New(database)
+	ts := time.Now().UTC().Format(time.RFC3339)
+
+	for _, p := range []string{"project-alpha", "project-beta"} {
+		if err := database.InsertCrossSessionPattern(&db.CrossSessionPattern{
+			ID: "pat-" + p, TS: ts, ProjectID: p, Pattern: p + " pattern",
+			PatternType: "workflow", EvidenceSessionIDs: `["s1","s2","s3"]`, Confidence: 0.9,
+		}); err != nil {
+			t.Fatalf("insert pattern: %v", err)
+		}
+		if err := database.UpsertActiveAlert(&db.Alert{
+			ID: "alert-" + p, TS: ts, ProjectID: p, SessionID: "s1", AlertType: "repeated_failure",
+			Severity: "high", Title: p + " failure", Narrative: "n", Fingerprint: "fp-" + p, Score: 1,
+		}); err != nil {
+			t.Fatalf("upsert alert: %v", err)
+		}
+	}
+
+	for tool, want := range map[string]string{"get_cross_session_patterns": "pattern", "get_active_failures": "failure"} {
+		text := callToolText(t, server, tool, map[string]any{"project_id": "*", "limit": 10})
+		for _, p := range []string{"project-alpha", "project-beta"} {
+			if !strings.Contains(text, p+" "+want) {
+				t.Fatalf("%s with project_id=* missing %q in %q", tool, p+" "+want, text)
+			}
+		}
+	}
+}

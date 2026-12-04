@@ -1084,7 +1084,11 @@ func cleanProjectID(id string) string {
 }
 
 func projectIDFromArgs(args map[string]any) string {
-	if projectID := stringFromArgs(args, "project_id"); projectID != "" {
+	projectID := stringFromArgs(args, "project_id")
+	if projectID == "*" {
+		return "" // all projects: DB readers treat "" as unscoped; "*" was matched literally and found nothing
+	}
+	if projectID != "" {
 		if cleaned := cleanProjectID(projectID); cleaned != "" {
 			return cleaned
 		}
