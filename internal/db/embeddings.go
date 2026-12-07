@@ -510,6 +510,16 @@ func (d *DB) LoadVectors(model string, scope RecallScope) ([]VectorRow, error) {
 	return out, rows.Err()
 }
 
+// recallStopwords match nearly every chunk, so the OR query would rank tens of
+// thousands of rows for no signal.
+var recallStopwords = map[string]bool{
+	"the": true, "and": true, "for": true, "are": true, "but": true, "not": true, "you": true,
+	"all": true, "can": true, "was": true, "with": true, "that": true, "this": true, "from": true,
+	"have": true, "has": true, "had": true, "its": true, "into": true, "when": true, "what": true,
+	"which": true, "will": true, "would": true, "should": true, "could": true, "does": true,
+	"how": true, "why": true, "then": true, "than": true, "them": true, "they": true, "their": true,
+}
+
 // RecallTerms splits a query into lowercase search terms of three or more
 // letters or digits, dropping repeats.
 func RecallTerms(query string) []string {
@@ -518,7 +528,7 @@ func RecallTerms(query string) []string {
 	for _, t := range strings.FieldsFunc(strings.ToLower(query), func(r rune) bool {
 		return !(r == '_' || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 127)
 	}) {
-		if len(t) < 3 || seen[t] {
+		if len(t) < 3 || seen[t] || recallStopwords[t] {
 			continue
 		}
 		seen[t] = true
