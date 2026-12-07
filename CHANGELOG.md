@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-07
+
+### Added
+- Transcripts, code diffs, command logs and test reports are chunked and embedded; recall searches them by keyword and meaning. Schema v14.
+- `forge recall --rerank` and MCP `rerank`: reorder the top 30 results with the completion provider.
+- Artifact pruning: zstd compression, prefix-copy dedup, 14-day minimum age, biweekly daemon schedule. Duplicate transcript captures are skipped.
+
+### Changed
+- Recall ranks by meaning first, with the top 3 keyword hits added. Evidence chunks get at most half the conversation slots.
+
 ### Added
 - `forge consolidate`: Mem0-style ADD/UPDATE/DELETE consolidation over distilled principles. Dry run by default, `--apply` writes. Each LLM batch commits in one transaction, invalid decisions are rejected (batch membership, evidence resolution against events/sessions, score clamp), and DELETE expires rather than deletes.
 - Memory schema v8: temporal columns on `principles` (`valid_from`, `valid_until`, `expired_at`, `superseded_by`, `reference_ts`, `source_episodes`), plus `memory_edges` and a `memory_ops` audit trail.
