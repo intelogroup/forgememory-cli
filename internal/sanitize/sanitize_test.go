@@ -187,3 +187,28 @@ func TestScrubSecretsNeverSplitsAJSONEscape(t *testing.T) {
 		}
 	}
 }
+
+func TestScrubKeepsGoTestVerdictLines(t *testing.T) {
+	keep := []string{
+		"--- PASS: TestRecallQualityOnRealData (21.18s)",
+		"ok\\n--- FAIL: TestSomethingLongName (0.00s)\\n",
+		"--- SKIP: BenchmarkWhatever_Long",
+		"agents, caching, token counting, model migration.",
+		"the tests pass repeatedly, change committed",
+	}
+	for _, s := range keep {
+		if got := ScrubSecrets(s); got != s {
+			t.Errorf("ScrubSecrets(%q) = %q, want unchanged", s, got)
+		}
+	}
+	redact := []string{
+		"POSTGRES_PASSWORD=hunter2hunter2",
+		"password: correcthorsebatterystaple",
+		"--- PASS: TestX\nJWT_SECRET=abcdEFGH1234xyz",
+	}
+	for _, s := range redact {
+		if got := ScrubSecrets(s); !strings.Contains(got, "[REDACTED") {
+			t.Errorf("ScrubSecrets(%q) = %q, want a redaction", s, got)
+		}
+	}
+}

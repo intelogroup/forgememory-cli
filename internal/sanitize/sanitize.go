@@ -30,6 +30,8 @@ var (
 	prosePasswordPattern = regexp.MustCompile("(?i)\\b(?:password|passwd|passphrase|passcode|pwd|mot de passe|api[ _-]?key|secret|token|credentials?)\\s+(?:is|was|est)\\s+(?:\\\\*[\"'`])?([^\\s\"'`\\\\,;]{6,})")
 	// "token rotation" is prose. shortcut: "password correcthorse" with no separator or quote survives too, upgrade if real passphrases leak.
 	plainWordPattern = regexp.MustCompile(`^[A-Za-z]?[a-z][a-z._/-]*$`)
+	// "--- PASS: TestName (0.01s)" is go test output, not a credential.
+	goTestVerdictPattern = regexp.MustCompile(`(--- (?:PASS|FAIL|SKIP)):( )`)
 )
 
 // ScrubSecrets redacts sensitive credentials and API keys from event payloads.
@@ -57,6 +59,9 @@ func ScrubSecrets(payload string) string {
 		return strings.TrimSuffix(match, val) + "[REDACTED-SECRET]"
 	})
 
+	// Hide go test verdict lines from the pattern below, then restore them.
+	payload = goTestVerdictPattern.ReplaceAllString(payload, "$1\x00:$2")
+
 	// For password/api_key matches, redact the value part while keeping the key prefix
 	payload = passwordPattern.ReplaceAllStringFunc(payload, func(match string) string {
 		submatches := passwordPattern.FindStringSubmatch(match)
@@ -78,5 +83,5 @@ func ScrubSecrets(payload string) string {
 		return "[REDACTED-SECRET]"
 	})
 
-	return payload
+	return strings.ReplaceAll(payload, "\x00:", ":")
 }
