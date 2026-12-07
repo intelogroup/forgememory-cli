@@ -168,7 +168,7 @@ func writeAtomic(path string, content []byte) error {
 	return nil
 }
 
-// Open returns an artifact's content after validating that its indexed path
+// Open returns an artifact's content, decompressed if it was compressed, after validating that its indexed path
 // remains inside the configured store root.
 func (s Store) Open(artifact db.EvaluationArtifact) (io.ReadCloser, error) {
 	if s.Root == "" {
@@ -185,5 +185,51 @@ func (s Store) Open(artifact db.EvaluationArtifact) (io.ReadCloser, error) {
 	if path != root && !strings.HasPrefix(path, root+string(os.PathSeparator)) {
 		return nil, fmt.Errorf("artifact path escapes store root")
 	}
-	return os.Open(path)
+	return openFile(path)
+}
+
+// PutTranscript stores a session transcript unless an existing copy of the same
+// session already holds it: the scrubbed content is equal to, or an exact prefix of,
+// one of the two newest stored copies. It returns stored=false in that case.
+func (s Store) PutTranscript(traceID, taskID, mediaType string, content []byte, metadata string) (art db.EvaluationArtifact, stored bool, err error) {
+	if s.DB != nil && strings.TrimSpace(traceID) != "" {
+		clean := content
+		if isTextMedia(mediaType) {
+			clean = []byte(sanitize.ScrubSecrets(string(content)))
+		}
+		rows, qerr := s.DB.EvaluationArtifacts(traceID, "", 100)
+		if qerr == nil {
+			seen := 0
+			for _, r := range rows {
+				if r.Kind != "transcript" {
+					continue
+				}
+				if seen++; seen > 2 {
+					break
+				}
+				if r.ByteSize < int64(len(clean)) {
+					continue // shorter copy cannot contain this one
+				}
+				if s.hasPrefix(r, clean) {
+					return r, false, nil
+				}
+			}
+		}
+	}
+	art, err = s.Put(traceID, taskID, "transcript", mediaType, content, metadata)
+	return art, err == nil, err
+}
+
+// hasPrefix reports whether the stored copy starts with want.
+func (s Store) hasPrefix(a db.EvaluationArtifact, want []byte) bool {
+	rc, err := s.Open(a)
+	if err != nil {
+		return false
+	}
+	defer rc.Close()
+	buf := make([]byte, len(want))
+	if _, err := io.ReadFull(rc, buf); err != nil {
+		return false
+	}
+	return string(buf) == string(want)
 }

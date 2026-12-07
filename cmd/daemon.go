@@ -224,6 +224,11 @@ func runDaemon(args []string) {
 		}
 	}
 
+	if interval := pruneInterval(); interval > 0 {
+		log.Printf("prune: artifacts pruned every %s", interval)
+		go pruneLoop(interval, pruneStampPath(database.Path), stop)
+	}
+
 	<-stop
 	log.Println("Shutting down...")
 	_ = ln.Close()
@@ -427,7 +432,11 @@ func captureEvidenceArtifacts(database *db.DB, event *db.Event, context evidence
 
 	if isSessionEndEvent(event.EventType) && context.TranscriptPath != "" {
 		if content, err := readEvidenceFile(context.TranscriptPath); err == nil {
-			put("transcript", "application/jsonl", content)
+			if len(content) > 0 {
+				if _, _, err := store.PutTranscript(traceID, context.TaskID, "application/jsonl", content, metadata); err != nil {
+					log.Printf("evidence capture (transcript): %v", err)
+				}
+			}
 		}
 	}
 	if event.ToolName == "Bash" {

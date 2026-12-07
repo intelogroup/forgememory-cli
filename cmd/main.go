@@ -56,6 +56,8 @@ func main() {
 		runRecall(os.Args[2:])
 	case "redact":
 		runRedact(os.Args[2:])
+	case "prune-artifacts":
+		runPruneArtifacts(os.Args[2:])
 	case "forget":
 		runForget(os.Args[2:])
 	case "consolidate":

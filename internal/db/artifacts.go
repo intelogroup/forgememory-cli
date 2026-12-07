@@ -102,3 +102,67 @@ func (d *DB) EvaluationArtifacts(traceID, taskID string, limit int) ([]Evaluatio
 	}
 	return artifacts, rows.Err()
 }
+
+// ArtifactsByKind lists every artifact of a kind, newest first within a trace.
+func (d *DB) ArtifactsByKind(kind string) ([]EvaluationArtifact, error) {
+	rows, err := d.conn.Query(`SELECT id, created_at, trace_id, task_id, kind, media_type, path, sha256, byte_size, metadata
+		FROM evaluation_artifacts WHERE kind = ? ORDER BY trace_id, created_at DESC, byte_size DESC, id`, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EvaluationArtifact
+	for rows.Next() {
+		var a EvaluationArtifact
+		if err := rows.Scan(&a.ID, &a.CreatedAt, &a.TraceID, &a.TaskID, &a.Kind, &a.MediaType,
+			&a.Path, &a.SHA256, &a.ByteSize, &a.Metadata); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ArtifactPath is a stored evidence file's content hash and how many rows use it.
+type ArtifactPath struct {
+	SHA256 string
+	Rows   int
+}
+
+// ArtifactPathRefs lists each stored evidence path with its hash and row count.
+func (d *DB) ArtifactPathRefs() (map[string]ArtifactPath, error) {
+	rows, err := d.conn.Query(`SELECT path, MIN(sha256), COUNT(*) FROM evaluation_artifacts GROUP BY path`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]ArtifactPath{}
+	for rows.Next() {
+		var p string
+		var a ArtifactPath
+		if err := rows.Scan(&p, &a.SHA256, &a.Rows); err != nil {
+			return nil, err
+		}
+		out[p] = a
+	}
+	return out, rows.Err()
+}
+
+// DeleteArtifactRows removes artifact index rows and their transcript-indexed
+// marks in one transaction. It never touches files.
+func (d *DB) DeleteArtifactRows(ids []string) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.Exec(`DELETE FROM evaluation_artifacts WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM transcript_indexed WHERE artifact_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
