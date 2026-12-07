@@ -119,19 +119,6 @@ func TestSearchFindsMeaningWithNoSharedWords(t *testing.T) {
 	}
 }
 
-func TestFusionPrefersDocumentsFoundByBothRankings(t *testing.T) {
-	a := db.RecallKey{Kind: "principle", ID: "a"}
-	b := db.RecallKey{Kind: "principle", ID: "b"}
-	c := db.RecallKey{Kind: "principle", ID: "c"}
-	got := fuse([]db.RecallKey{a, b}, []db.RecallKey{c, b})
-	if got[0] != b {
-		t.Fatalf("top = %v, want the document in both rankings", got[0])
-	}
-	if len(got) != 3 {
-		t.Fatalf("got %d documents, want 3 with no duplicates", len(got))
-	}
-}
-
 func TestFusionWeightsVectorsAboveAnyWordMatch(t *testing.T) {
 	v := db.RecallKey{Kind: "principle", ID: "vector"}
 	k := db.RecallKey{Kind: "principle", ID: "keyword"}

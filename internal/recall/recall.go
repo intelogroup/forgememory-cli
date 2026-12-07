@@ -23,8 +23,6 @@ const (
 	DefaultLimit = 10
 
 	candidatesPerRanking = 50
-	rrfK                 = 60
-	keywordWeight        = 0.25
 	// Only the best keyword hits join a vector ranking: deeper ones crowded out
 	// reworded matches as the store grew.
 	keywordCandidates = 3
@@ -138,8 +136,12 @@ func Search(ctx context.Context, d *db.DB, e Embedder, query string, scope db.Re
 	var merged []db.RecallKey
 	for _, group := range resultGroups(limit) {
 		ranked := fuse(vectorKeys[group.kind], keywordKeys[group.kind])
-		if len(ranked) > group.slots {
-			ranked = ranked[:group.slots]
+		slots := group.slots
+		if group.kind == db.RecallKindTranscript {
+			slots = limit // evidence shares this kind; it is capped below
+		}
+		if len(ranked) > slots {
+			ranked = ranked[:slots]
 		}
 		merged = append(merged, ranked...)
 	}
@@ -147,6 +149,7 @@ func Search(ctx context.Context, d *db.DB, e Embedder, query string, scope db.Re
 	if err != nil {
 		return Response{}, fmt.Errorf("load documents: %w", err)
 	}
+	docs = capEvidence(docs, (limit+1)/2)
 	resp.Results = make([]Result, len(docs))
 	for i, doc := range docs {
 		resp.Results[i] = Result{RecallDoc: doc, Similarity: similarity[db.RecallKey{Kind: doc.Kind, ID: doc.ID}]}
@@ -168,6 +171,7 @@ func resultGroups(limit int) []resultGroup {
 		{db.RecallKindPrinciple, limit},
 		{db.RecallKindSummary, secondary},
 		{db.RecallKindNote, secondary},
+		{db.RecallKindTranscript, secondary},
 	}
 }
 
@@ -258,26 +262,49 @@ func topKPerKind(q []float32, rows []db.VectorRow, k int) []scored {
 	return out
 }
 
-// fuse merges a vector and a keyword ranking by reciprocal rank fusion. Keywords
-// count for less: matching any one query word is weak evidence, and at equal
-// weight that noise pushed reworded matches out of the results in testing.
+// fuse keeps the vector order and appends keyword hits the vectors lack. Reciprocal
+// rank fusion let a weak keyword match jump a good vector match: on 60 reworded gold
+// queries top-1 fell from 20 to 12 for a recall@10 gain of 1, and a rescue slot for
+// keyword hits lost 1. Without vectors the keyword ranking is the whole result.
 func fuse(vector, keyword []db.RecallKey) []db.RecallKey {
-	scores := map[db.RecallKey]float64{}
-	var order []db.RecallKey
-	add := func(ranking []db.RecallKey, weight float64) {
-		for rank, key := range ranking {
-			if _, seen := scores[key]; !seen {
-				order = append(order, key)
-			}
-			scores[key] += weight / float64(rrfK+rank+1)
-		}
+	if len(vector) == 0 {
+		return keyword
 	}
-	// Without vectors keywords are the whole result, so keep all of them.
-	if len(vector) > 0 && len(keyword) > keywordCandidates {
+	if len(keyword) > keywordCandidates {
 		keyword = keyword[:keywordCandidates]
 	}
-	add(vector, 1)
-	add(keyword, keywordWeight)
-	sort.SliceStable(order, func(i, j int) bool { return scores[order[i]] > scores[order[j]] })
-	return order
+	seen := make(map[db.RecallKey]bool, len(vector))
+	out := make([]db.RecallKey, 0, len(vector)+len(keyword))
+	for _, k := range vector {
+		seen[k] = true
+		out = append(out, k)
+	}
+	for _, k := range keyword {
+		if !seen[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// capEvidence keeps at most slots conversation chunks and slots/2 evidence chunks
+// (diffs, command logs, test reports), so the far larger evidence pool cannot
+// push conversation hits out of the transcript group. Order is kept.
+func capEvidence(docs []db.RecallDoc, slots int) []db.RecallDoc {
+	evidenceSlots := (slots + 1) / 2
+	var out []db.RecallDoc
+	chat, evidence := 0, 0
+	for _, doc := range docs {
+		if doc.Kind == db.RecallKindTranscript {
+			if doc.Title == "Session transcript" {
+				if chat++; chat > slots {
+					continue
+				}
+			} else if evidence++; evidence > evidenceSlots {
+				continue
+			}
+		}
+		out = append(out, doc)
+	}
+	return out
 }

@@ -202,6 +202,11 @@ func (s *Server) handleToolsList(req Request) *Response {
 						"type":        "string",
 						"description": "Project to search. Defaults to the current repo/project. Use \"*\" to search all projects.",
 					},
+					"rerank": map[string]any{
+						"type":        "boolean",
+						"description": "Reorder the best 30 principles with the configured LLM for better top results. Takes about 3 s and sends the query and lesson excerpts to the completion provider. Default false.",
+						"default":     false,
+					},
 				},
 				"required": []string{"query"},
 			},
@@ -722,13 +727,28 @@ func (s *Server) recallMemories(args map[string]any) ToolResult {
 		label = scope.ProjectID
 	}
 
-	resp, err := recall.SearchFromEnv(context.Background(), s.db, query, scope, limit)
+	rerank, _ := args["rerank"].(bool)
+	searchLimit := limit
+	if rerank && searchLimit < recall.RerankCandidates {
+		searchLimit = recall.RerankCandidates
+	}
+	resp, err := recall.SearchFromEnv(context.Background(), s.db, query, scope, searchLimit)
 	if err != nil {
 		return toolError("Recall failed: " + err.Error())
 	}
+	note := ""
+	if rerank {
+		cfg := distill.LoadConfig()
+		reranked, rerr := recall.Rerank(resp, query, limit, func(p string) (string, error) { return distill.CompletePrompt(cfg, p) })
+		if rerr != nil {
+			note = fmt.Sprintf("_Rerank failed (%v); showing the unranked results._\n\n", rerr)
+			reranked = recall.TrimPrinciples(resp, limit)
+		}
+		resp = reranked
+	}
 	markPrinciplesUsed(s.db, recall.ReadablePrinciples(resp))
 
-	text := fmt.Sprintf("## Recall for \"%s\" (%s)\n\n%s", query, label, recall.Render(resp))
+	text := fmt.Sprintf("## Recall for \"%s\" (%s)\n\n%s%s", query, label, note, recall.Render(resp))
 	return ToolResult{Content: []ToolContent{{Type: "text", Text: text}}}
 }
 

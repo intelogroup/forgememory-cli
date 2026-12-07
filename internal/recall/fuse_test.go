@@ -26,3 +26,13 @@ func TestFuseLimitsKeywordsOnlyWhenVectorsExist(t *testing.T) {
 		t.Errorf("keyword-only fallback returned %d results, want 8", len(got))
 	}
 }
+
+func TestFuseKeepsVectorOrderAndAppendsKeywordOnlyHits(t *testing.T) {
+	key := func(id string) db.RecallKey { return db.RecallKey{Kind: db.RecallKindPrinciple, ID: id} }
+	vec := []db.RecallKey{key("a"), key("b"), key("c")}
+	got := fuse(vec, []db.RecallKey{key("c"), key("kw")})
+	want := []db.RecallKey{key("a"), key("b"), key("c"), key("kw")}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("fuse = %v, want %v", got, want)
+	}
+}

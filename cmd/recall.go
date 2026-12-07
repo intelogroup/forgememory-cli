@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/forge/forge/internal/db"
+	"github.com/forge/forge/internal/distill"
 	"github.com/forge/forge/internal/recall"
 )
 
@@ -17,6 +18,7 @@ type recallArgs struct {
 	project string
 	all     bool
 	json    bool
+	rerank  bool
 	limit   int
 }
 
@@ -29,6 +31,8 @@ func parseRecallArgs(args []string) (recallArgs, error) {
 			parsed.all = true
 		case "--json":
 			parsed.json = true
+		case "--rerank":
+			parsed.rerank = true
 		case "--project", "--limit":
 			if i+1 >= len(args) {
 				return parsed, fmt.Errorf("%s needs a value", args[i])
@@ -57,7 +61,7 @@ func parseRecallArgs(args []string) (recallArgs, error) {
 func runRecall(args []string) {
 	parsed, err := parseRecallArgs(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\nUsage: forge recall <query> [--all] [--project <id>] [--limit <n>] [--json]\n", err)
+		fmt.Fprintf(os.Stderr, "Error: %v\nUsage: forge recall <query> [--all] [--project <id>] [--limit <n>] [--json] [--rerank]\n", err)
 		os.Exit(1)
 	}
 	database, err := db.Open("")
@@ -76,10 +80,24 @@ func runRecall(args []string) {
 		scope.ProjectID, scope.ProjectKey = detectProjectID(), currentProjectKey()
 	}
 
-	resp, err := recall.SearchFromEnv(context.Background(), database, parsed.query, scope, parsed.limit)
+	searchLimit := parsed.limit
+	if parsed.rerank && searchLimit < recall.RerankCandidates {
+		searchLimit = recall.RerankCandidates // rerank needs a deeper list to choose from
+	}
+	resp, err := recall.SearchFromEnv(context.Background(), database, parsed.query, scope, searchLimit)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
+	}
+	if parsed.rerank {
+		// Sends the query and up to 30 lesson titles and excerpts to the configured completion provider (about 3 s).
+		cfg := distill.LoadConfig()
+		reranked, rerr := recall.Rerank(resp, parsed.query, parsed.limit, func(p string) (string, error) { return distill.CompletePrompt(cfg, p) })
+		if rerr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: %v; showing the unranked results\n", rerr)
+			reranked = recall.TrimPrinciples(resp, parsed.limit)
+		}
+		resp = reranked
 	}
 	// Expiry of unused lessons reads use_count, so a lesson shown here counts as used (MCP recall does the same).
 	for _, p := range recall.ReadablePrinciples(resp) {
