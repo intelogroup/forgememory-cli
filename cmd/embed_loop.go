@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/forge/forge/internal/artifacts"
 	"github.com/forge/forge/internal/db"
 	"github.com/forge/forge/internal/embed"
 	"github.com/forge/forge/internal/recall"
@@ -36,7 +38,9 @@ func embedLoop(database *db.DB, stop <-chan struct{}) {
 	ticker := time.NewTicker(embedInterval)
 	defer ticker.Stop()
 	var lastErr string
+	store := artifacts.Store{DB: database, Root: filepath.Join(filepath.Dir(database.Path), "artifacts")}
 	for {
+		indexTranscripts(database, store, stop)
 		n, err := runEmbedBatches(database, client, stop)
 		if n > 0 {
 			log.Printf("recall: embedded %d documents", n)
@@ -79,6 +83,34 @@ func runEmbedBatches(database *db.DB, e recall.Embedder, stop <-chan struct{}) (
 		case <-stop:
 			return total, nil
 		case <-time.After(embedBatchGap):
+		}
+	}
+}
+
+// indexTranscripts chunks new transcript copies a few at a time, so one huge
+// backlog never holds the loop or the SQLite writer for long.
+func indexTranscripts(database *db.DB, store recall.Opener, stop <-chan struct{}) {
+	total := 0
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		n, err := recall.IndexTranscripts(database, store, 4)
+		if n == 0 && err == nil {
+			n, err = recall.IndexEvidence(database, store, 20)
+		}
+		total += n
+		if err != nil {
+			log.Printf("recall: evidence indexing: %v", err)
+			return
+		}
+		if n == 0 {
+			if total > 0 {
+				log.Printf("recall: chunked %d evidence copies", total)
+			}
+			return
 		}
 	}
 }

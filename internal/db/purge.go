@@ -68,6 +68,7 @@ var purgeColumns = []textColumn{
 	{"session_commits", "subject"},
 	{"trace_evaluations", "rationale"},
 	{"trace_evaluations", "evidence_spans"},
+	{"transcript_chunks", "body"},
 	// Last: triggers above refill it, so this only catches what they do not, such as note bodies.
 	{"recall_fts", "body"},
 }

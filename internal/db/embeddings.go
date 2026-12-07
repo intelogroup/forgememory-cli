@@ -18,6 +18,9 @@ const (
 	RecallKindPrinciple = "principle"
 	RecallKindSummary   = "summary"
 	RecallKindNote      = "note"
+	// RecallKindTranscript is a chunk of what was said in a session, kept in
+	// transcript_chunks so older evidence copies can be pruned.
+	RecallKindTranscript = "transcript"
 )
 
 const activePrincipleSQL = `(status = 'active' OR status IS NULL OR status = '')`
@@ -42,6 +45,32 @@ func migrateRecall(tx *sql.Tx) error {
 		`CREATE VIRTUAL TABLE IF NOT EXISTS recall_fts USING fts5(
 			source_kind UNINDEXED, source_id UNINDEXED, body
 		)`,
+		// Chunk hash is the id: copies of a growing transcript share chunks, so
+		// they share vectors. Body is secret-scrubbed text from the evidence copy.
+		`CREATE TABLE IF NOT EXISTS transcript_chunks (
+			chunk_id    TEXT PRIMARY KEY,
+			project_id TEXT NOT NULL DEFAULT '',
+			session_id TEXT NOT NULL DEFAULT '',
+			ts         TEXT NOT NULL DEFAULT '',
+			body       TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS transcript_indexed (
+			artifact_id TEXT PRIMARY KEY,
+			indexed_at  TEXT NOT NULL
+		)`,
+		`CREATE TRIGGER IF NOT EXISTS transcript_recall_ai AFTER INSERT ON transcript_chunks BEGIN
+			INSERT INTO recall_fts(source_kind, source_id, body) VALUES ('transcript', new.chunk_id, new.body);
+		END`,
+		// Redact and forget rewrite body in place: drop the stale vector and re-index words.
+		`CREATE TRIGGER IF NOT EXISTS transcript_recall_au AFTER UPDATE OF body ON transcript_chunks BEGIN
+			DELETE FROM recall_fts WHERE source_kind = 'transcript' AND source_id = old.chunk_id;
+			DELETE FROM embeddings WHERE source_kind = 'transcript' AND source_id = old.chunk_id;
+			INSERT INTO recall_fts(source_kind, source_id, body) VALUES ('transcript', new.chunk_id, new.body);
+		END`,
+		`CREATE TRIGGER IF NOT EXISTS transcript_recall_ad AFTER DELETE ON transcript_chunks BEGIN
+			DELETE FROM recall_fts WHERE source_kind = 'transcript' AND source_id = old.chunk_id;
+			DELETE FROM embeddings WHERE source_kind = 'transcript' AND source_id = old.chunk_id;
+		END`,
 		`CREATE INDEX IF NOT EXISTS idx_events_manual_save ON events(id) WHERE event_type = 'ManualSave'`,
 
 		`CREATE TRIGGER IF NOT EXISTS principles_recall_ai AFTER INSERT ON principles BEGIN
@@ -84,6 +113,12 @@ func migrateRecall(tx *sql.Tx) error {
 		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("exec recall migration: %w", err)
 		}
+	}
+
+	// Chunks of diffs, command logs and test reports share the table; the
+	// artifact kind says which, for the result title.
+	if err := addColumnIfMissing(tx, "transcript_chunks", "artifact_kind", "TEXT NOT NULL DEFAULT 'transcript'"); err != nil {
+		return fmt.Errorf("add transcript_chunks.artifact_kind: %w", err)
 	}
 
 	var done string
@@ -143,6 +178,7 @@ func (s RecallScope) visibleClause(kindCol, idCol string) (string, []any) {
 	principles := `SELECT id FROM principles WHERE ` + activePrincipleSQL
 	summaries := `SELECT id FROM session_summaries`
 	notes := `SELECT id FROM events WHERE event_type = 'ManualSave'`
+	transcripts := `SELECT chunk_id FROM transcript_chunks`
 	var args []any
 	switch {
 	case s.All:
@@ -150,17 +186,20 @@ func (s RecallScope) visibleClause(kindCol, idCol string) (string, []any) {
 		principles += ` AND scope = 'global'`
 		summaries += ` WHERE 0`
 		notes += ` AND 0`
+		transcripts += ` WHERE 0`
 	default:
 		pClause, pArgs := projectScopePredicate("", s.ProjectID, s.ProjectKey)
 		sClause, sArgs := projectScopePredicate("", s.ProjectID, "")
 		principles += ` AND (scope = 'global' OR ` + pClause + `)`
 		summaries += ` WHERE ` + sClause
 		notes += ` AND ` + sClause
-		args = append(append(append(args, pArgs...), sArgs...), sArgs...)
+		transcripts += ` WHERE ` + sClause
+		args = append(append(append(append(args, pArgs...), sArgs...), sArgs...), sArgs...)
 	}
 	clause := fmt.Sprintf(`((%[1]s = 'principle' AND %[2]s IN (%[3]s))
 		OR (%[1]s = 'summary' AND %[2]s IN (%[4]s))
-		OR (%[1]s = 'note' AND %[2]s IN (%[5]s)))`, kindCol, idCol, principles, summaries, notes)
+		OR (%[1]s = 'note' AND %[2]s IN (%[5]s))
+		OR (%[1]s = 'transcript' AND %[2]s IN (%[6]s)))`, kindCol, idCol, principles, summaries, notes, transcripts)
 	return clause, args
 }
 
@@ -353,6 +392,28 @@ func (d *DB) EmbeddingBacklog(model string, limit int) ([]EmbedDoc, error) {
 		return nil, err
 	}
 
+	rows, err = d.conn.Query(
+		`SELECT c.chunk_id, c.body
+		 FROM transcript_chunks c
+		 LEFT JOIN embeddings e ON e.source_kind = 'transcript' AND e.source_id = c.chunk_id AND e.model = ?
+		 WHERE e.source_id IS NULL
+		 ORDER BY c.ts DESC LIMIT ?`, model, limit)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, body string
+		if err := rows.Scan(&id, &body); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		docs = append(docs, EmbedDoc{Kind: RecallKindTranscript, ID: id, Text: clampText(body)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
 	if len(docs) > limit {
 		docs = docs[:limit]
 	}
@@ -478,7 +539,7 @@ func (d *DB) RecallFTS(query string, scope RecallScope, limit int) ([]RecallKey,
 	var out []RecallKey
 	// Limit per kind: BM25 favours long summaries, which would otherwise use up
 	// every slot before a short principle is considered.
-	for _, kind := range []string{RecallKindPrinciple, RecallKindNote, RecallKindSummary} {
+	for _, kind := range []string{RecallKindPrinciple, RecallKindNote, RecallKindSummary, RecallKindTranscript} {
 		queryArgs := append(append([]any{match, kind}, args...), limit)
 		rows, err := d.conn.Query(
 			`SELECT source_kind, source_id FROM recall_fts
@@ -552,6 +613,14 @@ func (d *DB) recallDoc(k RecallKey) (RecallDoc, error) {
 		}
 		doc.Title = "Saved note"
 		doc.Body = noteText(payload)
+	case RecallKindTranscript:
+		var artifactKind string
+		if err := d.conn.QueryRow(
+			`SELECT ts, project_id, body, artifact_kind FROM transcript_chunks WHERE chunk_id = ?`, k.ID,
+		).Scan(&doc.TS, &doc.ProjectID, &doc.Body, &artifactKind); err != nil {
+			return doc, err
+		}
+		doc.Title = chunkTitle(artifactKind)
 	default:
 		return doc, sql.ErrNoRows
 	}
@@ -564,7 +633,8 @@ func (d *DB) EmbeddingCoverage(model string) (embedded, total, partial int, err 
 		`SELECT
 		   (SELECT COUNT(*) FROM principles WHERE ` + activePrincipleSQL + `)
 		 + (SELECT COUNT(*) FROM session_summaries)
-		 + (SELECT COUNT(*) FROM events WHERE event_type = 'ManualSave')`,
+		 + (SELECT COUNT(*) FROM events WHERE event_type = 'ManualSave')
+			 + (SELECT COUNT(*) FROM transcript_chunks)`,
 	).Scan(&total)
 	if err != nil {
 		return
@@ -575,4 +645,144 @@ func (d *DB) EmbeddingCoverage(model string) (embedded, total, partial int, err 
 		append([]any{model}, args...)...,
 	).Scan(&embedded, &partial)
 	return
+}
+
+// TranscriptArtifact is a stored transcript copy not yet split into chunks.
+type TranscriptArtifact struct {
+	EvaluationArtifact
+	ProjectID string
+	SessionID string
+}
+
+// chunkTitle names a stored chunk by the kind of evidence it came from.
+func chunkTitle(artifactKind string) string {
+	switch artifactKind {
+	case "diff":
+		return "Code diff"
+	case "command-log":
+		return "Command log"
+	case "test-report":
+		return "Test report"
+	}
+	return "Session transcript"
+}
+
+// UnindexedTranscripts returns transcript copies whose chunks are not stored
+// yet, newest first.
+func (d *DB) UnindexedTranscripts(limit int) ([]TranscriptArtifact, error) {
+	return d.unindexed(`'transcript'`, limit)
+}
+
+// UnindexedEvidence returns diffs, command logs and test reports whose chunks
+// are not stored yet, newest first.
+func (d *DB) UnindexedEvidence(limit int) ([]TranscriptArtifact, error) {
+	return d.unindexed(`'diff','command-log','test-report'`, limit)
+}
+
+// unindexed lists artifacts of the given kinds (a fixed SQL list, never user
+// input) that are not marked indexed.
+func (d *DB) unindexed(kindsSQL string, limit int) ([]TranscriptArtifact, error) {
+	rows, err := d.conn.Query(
+		`SELECT a.id, a.created_at, a.trace_id, a.task_id, a.kind, a.media_type, a.path, a.sha256, a.byte_size, a.metadata,
+		        COALESCE(json_extract(a.metadata,'$.project_id'),''), COALESCE(json_extract(a.metadata,'$.session_id'),'')
+		 FROM evaluation_artifacts a
+		 LEFT JOIN transcript_indexed i ON i.artifact_id = a.id
+		 WHERE a.kind IN (`+kindsSQL+`) AND i.artifact_id IS NULL AND json_valid(a.metadata)
+		 ORDER BY a.created_at DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TranscriptArtifact
+	for rows.Next() {
+		var t TranscriptArtifact
+		a := &t.EvaluationArtifact
+		if err := rows.Scan(&a.ID, &a.CreatedAt, &a.TraceID, &a.TaskID, &a.Kind, &a.MediaType, &a.Path,
+			&a.SHA256, &a.ByteSize, &a.Metadata, &t.ProjectID, &t.SessionID); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// TranscriptChunk is one scrubbed piece of a transcript, keyed by Hash.
+type TranscriptChunk struct{ Hash, Body string }
+
+// SaveTranscriptChunks stores chunks (already-stored hashes are kept) and marks
+// the artifact indexed, in one transaction.
+func (d *DB) SaveTranscriptChunks(t TranscriptArtifact, chunks []TranscriptChunk) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, c := range chunks {
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO transcript_chunks(chunk_id, project_id, session_id, ts, body, artifact_kind) VALUES (?, ?, ?, ?, ?, ?)`,
+			c.Hash, t.ProjectID, t.SessionID, t.CreatedAt, c.Body, t.Kind); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(
+		`INSERT OR REPLACE INTO transcript_indexed(artifact_id, indexed_at) VALUES (?, ?)`,
+		t.ID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// TranscriptIndexedIDs returns the artifact IDs whose chunks are stored.
+func (d *DB) TranscriptIndexedIDs() (map[string]bool, error) {
+	rows, err := d.conn.Query(`SELECT artifact_id FROM transcript_indexed`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// TranscriptChunksNotReady counts the given chunk hashes that are missing from
+// transcript_chunks or have no vector for model.
+func (d *DB) TranscriptChunksNotReady(hashes []string, model string) (int, error) {
+	seen := map[string]bool{}
+	var uniq []string
+	for _, h := range hashes {
+		if !seen[h] {
+			seen[h] = true
+			uniq = append(uniq, h)
+		}
+	}
+	ready := 0
+	const batch = 500
+	for i := 0; i < len(uniq); i += batch {
+		end := i + batch
+		if end > len(uniq) {
+			end = len(uniq)
+		}
+		part := uniq[i:end]
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(part)), ",")
+		args := []any{model}
+		for _, h := range part {
+			args = append(args, h)
+		}
+		var n int
+		err := d.conn.QueryRow(
+			`SELECT COUNT(*) FROM transcript_chunks c
+			 JOIN embeddings e ON e.source_kind = 'transcript' AND e.source_id = c.chunk_id AND e.model = ?
+			 WHERE c.chunk_id IN (`+marks+`)`, args...).Scan(&n)
+		if err != nil {
+			return 0, err
+		}
+		ready += n
+	}
+	return len(uniq) - ready, nil
 }
