@@ -1,7 +1,6 @@
 import { Agent } from "@mastra/core/agent";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { createOllama } from "ollama-ai-provider";
 import { ProviderConfig } from "./provider.js";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
@@ -51,10 +50,10 @@ function createModel(cfg: ProviderConfig) {
     }
 
     case "ollama": {
-      const ollamaProvider = createOllama({
-        baseURL: cfg.baseURL || undefined,
-      });
-      return ollamaProvider(cfg.model || "llama3:latest");
+      // Ollama serves an OpenAI-compatible API under /v1; the configured URL is the bare host.
+      const host = (cfg.baseURL || "http://localhost:11434").replace(/\/+$/, "").replace(/\/(api|v1)$/, "");
+      const ollamaProvider = createOpenAI({ apiKey: "ollama", baseURL: `${host}/v1` });
+      return ollamaProvider.chat(cfg.model || "llama3:latest");
     }
 
     default: {
