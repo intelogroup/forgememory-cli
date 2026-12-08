@@ -395,6 +395,28 @@ type evidenceContext struct {
 
 const maxEvidenceReadBytes = 32 << 20
 
+// maxTranscriptReadBytes only guards memory: a cut transcript loses every later
+// turn, so this sits far above the largest session seen (205 MiB).
+var maxTranscriptReadBytes int64 = 1 << 30
+
+// readTranscript returns the whole transcript up to its last complete line. A
+// half-written line could be redacted differently once complete.
+func readTranscript(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, maxTranscriptReadBytes))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(content)) == maxTranscriptReadBytes {
+		log.Printf("evidence capture: transcript %s cut at %d bytes", path, maxTranscriptReadBytes)
+	}
+	return content[:bytes.LastIndexByte(content, '\n')+1], nil
+}
+
 func captureEvidenceArtifacts(database *db.DB, event *db.Event, context evidenceContext) {
 	if database == nil || event == nil {
 		return
@@ -431,7 +453,7 @@ func captureEvidenceArtifacts(database *db.DB, event *db.Event, context evidence
 	}
 
 	if isSessionEndEvent(event.EventType) && context.TranscriptPath != "" {
-		if content, err := readEvidenceFile(context.TranscriptPath); err == nil {
+		if content, err := readTranscript(context.TranscriptPath); err == nil {
 			if len(content) > 0 {
 				if _, _, err := store.PutTranscript(traceID, context.TaskID, "application/jsonl", content, metadata); err != nil {
 					log.Printf("evidence capture (transcript): %v", err)

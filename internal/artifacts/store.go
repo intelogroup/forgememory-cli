@@ -5,6 +5,7 @@ package artifacts
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -48,6 +49,11 @@ func (s Store) Put(traceID, taskID, kind, mediaType string, content []byte, meta
 	if isTextMedia(mediaType) {
 		content = []byte(sanitize.ScrubSecrets(string(content)))
 	}
+	return s.putClean(traceID, taskID, kind, mediaType, content, metadata)
+}
+
+// putClean stores content that is already redacted.
+func (s Store) putClean(traceID, taskID, kind, mediaType string, content []byte, metadata string) (db.EvaluationArtifact, error) {
 	if metadata == "" {
 		metadata = "{}"
 	}
@@ -190,39 +196,85 @@ func (s Store) Open(artifact db.EvaluationArtifact) (io.ReadCloser, error) {
 }
 
 // PutTranscript stores a session transcript unless an existing copy of the same
-// session already holds it: the scrubbed content is equal to, or an exact prefix of,
+// session already holds it: the redacted content is equal to, or an exact prefix of,
 // one of the two newest stored copies. It returns stored=false in that case.
+//
+// content must end at a line break. Redacting is slow (about 4 MB/s), so when
+// content extends what the newest copy was made from, only the new lines are
+// redacted and appended to that copy.
 func (s Store) PutTranscript(traceID, taskID, mediaType string, content []byte, metadata string) (art db.EvaluationArtifact, stored bool, err error) {
+	var recent []db.EvaluationArtifact
 	if s.DB != nil && strings.TrimSpace(traceID) != "" {
-		clean := content
-		if isTextMedia(mediaType) {
-			clean = []byte(sanitize.ScrubSecrets(string(content)))
-		}
 		rows, qerr := s.DB.EvaluationArtifacts(traceID, "", 100)
 		if qerr == nil {
-			seen := 0
 			for _, r := range rows {
-				if r.Kind != "transcript" {
-					continue
-				}
-				if seen++; seen > 2 {
-					break
-				}
-				if r.ByteSize < int64(len(clean)) {
-					continue // shorter copy cannot contain this one
-				}
-				if s.hasPrefix(r, clean) {
-					return r, false, nil
+				if r.Kind == "transcript" && len(recent) < 2 {
+					recent = append(recent, r)
 				}
 			}
 		}
 	}
-	art, err = s.Put(traceID, taskID, "transcript", mediaType, content, metadata)
+
+	var clean []byte
+	for _, r := range recent {
+		var src transcriptSource
+		if json.Unmarshal([]byte(r.Metadata), &src) != nil || src.Size <= 0 || src.Size > len(content) || src.SHA != sha(content[:src.Size]) {
+			continue
+		}
+		if src.Size == len(content) {
+			return r, false, nil
+		}
+		if old, rerr := s.readAll(r); rerr == nil {
+			clean = append(old, sanitize.ScrubSecrets(string(content[src.Size:]))...)
+		}
+		break
+	}
+	if clean == nil {
+		clean = []byte(sanitize.ScrubSecrets(string(content)))
+	}
+	for _, r := range recent {
+		if r.ByteSize >= int64(len(clean)) && s.hasPrefix(r, clean) {
+			return r, false, nil
+		}
+	}
+
+	fields := map[string]any{}
+	if metadata != "" {
+		if err := json.Unmarshal([]byte(metadata), &fields); err != nil {
+			return art, false, fmt.Errorf("transcript metadata: %w", err)
+		}
+	}
+	fields["source_size"], fields["source_sha256"] = len(content), sha(content)
+	meta, err := json.Marshal(fields)
+	if err != nil {
+		return art, false, err
+	}
+	art, err = s.putClean(traceID, taskID, "transcript", mediaType, clean, string(meta))
 	if err != nil {
 		return art, false, err
 	}
 	s.compressSuperseded(traceID, art)
 	return art, true, nil
+}
+
+// transcriptSource records which raw bytes a stored transcript copy was made from.
+type transcriptSource struct {
+	Size int    `json:"source_size"`
+	SHA  string `json:"source_sha256"`
+}
+
+func sha(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s Store) readAll(a db.EvaluationArtifact) ([]byte, error) {
+	rc, err := s.Open(a)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
 
 // compressPerCapture bounds the work one capture does on older copies.

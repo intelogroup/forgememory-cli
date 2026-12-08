@@ -13,6 +13,7 @@ import (
 
 	"github.com/forge/forge/internal/db"
 	"github.com/forge/forge/internal/recall"
+	"github.com/forge/forge/internal/sanitize"
 )
 
 func convo(from, to int) string {
@@ -272,5 +273,34 @@ func TestPutTranscriptCompressesSupersededCopies(t *testing.T) {
 	defer rc.Close()
 	if got, _ := io.ReadAll(rc); string(got) != convo(0, 20) {
 		t.Fatal("superseded copy reads back different")
+	}
+}
+
+func TestPutTranscriptRedactsOnlyNewLines(t *testing.T) {
+	e := newPruneEnv(t)
+	secret := "sk-ant-" + strings.Repeat("a", 30)
+	first := []byte("{\"n\":1,\"k\":\"" + secret + "\"}\n")
+	longer := append(append([]byte{}, first...), []byte("{\"n\":2,\"k\":\""+secret+"\"}\n")...)
+
+	if _, stored, err := e.store.PutTranscript("t", "", "application/jsonl", first, `{"cwd":"/x"}`); err != nil || !stored {
+		t.Fatalf("first: stored=%v err=%v", stored, err)
+	}
+	art, stored, err := e.store.PutTranscript("t", "", "application/jsonl", longer, `{"cwd":"/x"}`)
+	if err != nil || !stored {
+		t.Fatalf("longer: stored=%v err=%v", stored, err)
+	}
+	got, err := e.store.readAll(art)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := sanitize.ScrubSecrets(string(longer)); string(got) != want || art.SHA256 != sha([]byte(want)) {
+		t.Fatalf("incremental copy differs from a full redaction:\n%s", got)
+	}
+	if !strings.Contains(art.Metadata, `"cwd":"/x"`) {
+		t.Fatalf("metadata lost: %s", art.Metadata)
+	}
+	again, stored, err := e.store.PutTranscript("t", "", "application/jsonl", longer, "")
+	if err != nil || stored || again.ID != art.ID {
+		t.Fatalf("unchanged source stored again: stored=%v err=%v", stored, err)
 	}
 }
