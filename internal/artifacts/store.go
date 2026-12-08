@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -217,7 +218,42 @@ func (s Store) PutTranscript(traceID, taskID, mediaType string, content []byte, 
 		}
 	}
 	art, err = s.Put(traceID, taskID, "transcript", mediaType, content, metadata)
-	return art, err == nil, err
+	if err != nil {
+		return art, false, err
+	}
+	s.compressSuperseded(traceID, art)
+	return art, true, nil
+}
+
+// compressPerCapture bounds the work one capture does on older copies.
+const compressPerCapture = 3
+
+// compressSuperseded compresses older transcript copies of a session as soon as a
+// newer one is stored: a long session leaves hundreds of nearly identical copies,
+// and pruning waits 14 days. Nothing is deleted. A failure leaves the plain file,
+// which the next capture or prune handles, so it is not an error for the capture.
+func (s Store) compressSuperseded(traceID string, newest db.EvaluationArtifact) {
+	rows, err := s.DB.EvaluationArtifacts(traceID, "", 100)
+	if err != nil {
+		return
+	}
+	done := 0
+	for _, r := range rows {
+		if done >= compressPerCapture {
+			return
+		}
+		if r.Kind != "transcript" || r.SHA256 == newest.SHA256 {
+			continue
+		}
+		path := filepath.Join(s.Root, r.Path)
+		if on, err := isCompressed(path); err != nil || on {
+			continue
+		}
+		if _, err := compressInPlace(path, r.SHA256); err != nil {
+			log.Printf("artifacts: compress superseded copy: %v", err)
+		}
+		done++
+	}
 }
 
 // hasPrefix reports whether the stored copy starts with want.

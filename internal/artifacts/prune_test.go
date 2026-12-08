@@ -247,3 +247,30 @@ func TestPutTranscriptSkipsCopiesAlreadyHeld(t *testing.T) {
 		t.Fatalf("rows = %d, want 3", e.rows())
 	}
 }
+
+func TestPutTranscriptCompressesSupersededCopies(t *testing.T) {
+	e := newPruneEnv(t)
+	put := func(c string) db.EvaluationArtifact {
+		a, _, err := e.store.PutTranscript("s1", "", "application/jsonl", []byte(c), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	first := put(convo(0, 20))
+	last := put(convo(0, 40))
+	if on, _ := isCompressed(filepath.Join(e.store.Root, first.Path)); !on {
+		t.Fatal("superseded copy not compressed")
+	}
+	if on, _ := isCompressed(filepath.Join(e.store.Root, last.Path)); on {
+		t.Fatal("newest copy compressed")
+	}
+	rc, err := e.store.Open(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if got, _ := io.ReadAll(rc); string(got) != convo(0, 20) {
+		t.Fatal("superseded copy reads back different")
+	}
+}
