@@ -1,7 +1,9 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -56,19 +58,7 @@ type Event struct {
 func (d *DB) InsertEvent(e *Event) error {
 	e.Payload = sanitize.ScrubSecrets(e.Payload)
 
-	const maxPayloadBytes = 64 * 1024 // 64KB
-	if len(e.Payload) > maxPayloadBytes {
-		suffix := "...[TRUNCATED]"
-		limit := maxPayloadBytes - len(suffix)
-		if limit < 0 {
-			limit = 0
-		}
-		truncated := e.Payload[:limit]
-		for len(truncated) > 0 && !utf8.ValidString(truncated) {
-			truncated = truncated[:len(truncated)-1]
-		}
-		e.Payload = truncated + suffix
-	}
+	e.Payload = shrinkPayload(e.Payload, 64*1024)
 
 	if e.ID == "" {
 		e.ID = uuid.New().String()
@@ -88,6 +78,64 @@ func (d *DB) InsertEvent(e *Event) error {
 		e.ID, e.TS, e.TraceID, e.SpanID, e.ParentSpanID, e.Sequence, e.DurationMS, e.Status, e.ExitCode, e.Model, e.TaskID, e.CWD, e.GitBranch, e.GitCommit, e.Files, e.TranscriptPath, e.SessionID, e.ProjectID, e.SourceTool, e.EventType, e.ToolName, e.Payload,
 	)
 	return err
+}
+
+const truncatedMark = "...[TRUNCATED]"
+
+// shrinkPayload caps a payload at limit bytes. JSON stays valid JSON: long
+// strings are cut in place, so the keys and ids after them survive. Anything
+// else, or JSON too wide to fit that way, is cut at the end.
+func shrinkPayload(p string, limit int) string {
+	if len(p) <= limit {
+		return p
+	}
+	if json.Valid([]byte(p)) {
+		var v any
+		dec := json.NewDecoder(strings.NewReader(p))
+		dec.UseNumber()
+		if dec.Decode(&v) == nil {
+			for n := limit / 2; n >= 64; n /= 2 {
+				v = cutStrings(v, n)
+				var buf bytes.Buffer
+				enc := json.NewEncoder(&buf)
+				enc.SetEscapeHTML(false)
+				if enc.Encode(v) != nil {
+					break
+				}
+				if out := strings.TrimSuffix(buf.String(), "\n"); len(out) <= limit {
+					return out
+				}
+			}
+		}
+	}
+	return cutString(p, limit)
+}
+
+func cutStrings(v any, limit int) any {
+	switch t := v.(type) {
+	case string:
+		return cutString(t, limit)
+	case []any:
+		for i := range t {
+			t[i] = cutStrings(t[i], limit)
+		}
+	case map[string]any:
+		for k := range t {
+			t[k] = cutStrings(t[k], limit)
+		}
+	}
+	return v
+}
+
+func cutString(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	s = s[:max(limit-len(truncatedMark), 0)]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s + truncatedMark
 }
 
 // HasEvent reports whether an event with this ID is already stored.
