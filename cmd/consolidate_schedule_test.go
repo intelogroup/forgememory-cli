@@ -76,22 +76,36 @@ func TestConsolidationLoopSurvivesFailure(t *testing.T) {
 	original := consolidationCommand
 	t.Cleanup(func() { consolidationCommand = original })
 
-	attempts := 0
+	attempts := 0 // only the loop goroutine touches this
+	retried := make(chan struct{}, 1)
 	consolidationCommand = func([]string) ([]byte, error) {
 		attempts++
 		if attempts == 1 {
 			return []byte("boom"), errors.New("exit status 1")
 		}
+		select {
+		case retried <- struct{}{}:
+		default:
+		}
 		return nil, nil
 	}
 
 	stop := make(chan struct{})
-	go consolidationLoop(5*time.Millisecond, stop)
-	time.Sleep(80 * time.Millisecond)
-	close(stop)
+	done := make(chan struct{})
+	go func() {
+		consolidationLoop(5*time.Millisecond, stop)
+		close(done)
+	}()
+	// Wait for the loop to exit before Cleanup restores consolidationCommand.
+	defer func() {
+		close(stop)
+		<-done
+	}()
 
-	if attempts < 2 {
-		t.Fatalf("attempts = %d, want the loop to retry after a failure", attempts)
+	select {
+	case <-retried:
+	case <-time.After(2 * time.Second):
+		t.Fatal("loop did not retry after a failure")
 	}
 }
 
