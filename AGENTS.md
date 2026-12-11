@@ -49,7 +49,7 @@ limactl shell ubuntu-24 -- env HOME=/tmp/test-user /tmp/forge init
 
 To pack the codebase into a single XML file in the dedicated `repomix` folder, run:
 ```bash
-npx repomix -o /Users/kalinovdameus/Developer/repomix/forgememo-output.xml
+npx repomix -o repomix/forgememo-output.xml
 ```
 
 <!-- forge-learnings:start -->
