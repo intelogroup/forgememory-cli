@@ -1,12 +1,51 @@
 // Package signals extracts outcome signals from a session's events with plain
 // code and no model call. Each signal cites the event IDs it came from, so a
 // later stage can interpret signals without inventing outcomes.
+//
+// Known limits. These rules are heuristics, and none has been scored against
+// human-labeled sessions yet (Distiller v2 spec, build step 2). Treat a signal
+// as evidence, never as a verdict.
+//
+//   - Language: user_correction and user_acceptance match English phrases only.
+//     French and Haitian Creole prompts are missed. "it's not working" on its
+//     own is not matched either.
+//   - Corrections are guessed from short prompts (300 characters or fewer) and
+//     acceptances from very short ones (80 or fewer). A long correction is
+//     missed. A short prompt that merely contains a trigger word, such as a
+//     plain answer starting with "no", can be a false positive. "ok?" counts as
+//     an acceptance even when it is a question.
+//   - Tests: pass or fail is read from stdout and stderr of a known runner
+//     command (go, cargo, pytest, unittest, jest, vitest, npm, pnpm, yarn, bun).
+//     Output that does not say is skipped, so unknown never counts as a pass.
+//     Other runners are missed. A command that only mentions a runner, for
+//     example inside echo, can still match when its output looks like a result.
+//     A chain such as "a && b" gives one outcome for the whole output, not one
+//     per command, and any failure line makes it a fail.
+//   - Commits: only the first commit line in one command's output is read, and
+//     only when the command contains "git commit". Commits made by other tools
+//     are missed. The session_commits table is not read here.
+//   - Reverts: found from the command text (git revert, reset --hard, checkout
+//     --, restore) and from a commit subject starting with "Revert". A discard
+//     inside a script or alias is missed. The command's success is judged only
+//     by empty stderr and no "fatal:" in stdout.
+//   - Tool errors: taken from the event status ("error", "timeout") and from
+//     PostToolUseFailure events. A command that exits non-zero but is recorded
+//     as success is missed, because the exit code is rarely captured.
+//   - Truncated payloads set Partial. A payload that is not valid JSON yields
+//     no tool-based signal other than the status-based tool_error.
+//   - Failure signatures carry no event IDs, so FromFailures cites the
+//     fingerprint in Detail instead.
+//   - Detail holds the first line of the source text, cut to 120 bytes. It can
+//     contain user prompt text, so it must not leave the machine unredacted.
+//
+// The package does no I/O and never reads the database itself.
 package signals
 
 import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/forge/forge/internal/db"
 )
@@ -57,16 +96,18 @@ type promptPayload struct {
 
 var (
 	testCmdRe   = regexp.MustCompile(`\b(go test|pytest|py\.test|cargo test|npm (run )?test|npx (vitest|jest)|vitest|jest|bun test|pnpm (run )?test|yarn test|python3? -m (pytest|unittest))\b`)
-	pytestFail  = regexp.MustCompile(`\b\d+ (failed|error)`)
+	pytestFail  = regexp.MustCompile(`\b[1-9]\d* (failed|errors?)\b`)
 	pytestPass  = regexp.MustCompile(`\b\d+ passed\b`)
-	jestFail    = regexp.MustCompile(`(?m)^\s*Tests:.*\bfailed\b`)
+	jestFail    = regexp.MustCompile(`(?m)^\s*Tests:.*\b[1-9]\d* failed\b`)
 	jestPass    = regexp.MustCompile(`(?m)^\s*Tests:.*\bpassed\b`)
 	goOK        = regexp.MustCompile(`(?m)^ok\s`)
 	goFail      = regexp.MustCompile(`(?m)^(FAIL\b|--- FAIL)`)
 	commitRe    = regexp.MustCompile(`\[[^\]\n]+ ([0-9a-f]{7,40})\] (.*)`)
 	revertCmdRe = regexp.MustCompile(`\bgit (revert|reset --hard|checkout -- |restore )`)
 
-	correctionRe = regexp.MustCompile(`(?i)(^\s*no[,.! ]|(^|[\s,.;!?])(nope|wrong|not what i|that'?s not|isn'?t (right|working)|doesn'?t work|didn'?t work|still (broken|fail|not|doesn|can'?t|see)|i don'?t see|undo|revert that|you (missed|forgot|broke)|why did you))`)
+	correctionRe = regexp.MustCompile(`(?i)(^\s*no([,.!?\s]|$)|(^|[\s,.;!?])(nope|wrong|not what i|that'?s not|isn'?t (right|working)|doesn'?t work|didn'?t work|still (broken|fail|not|doesn|can'?t|see)|i don'?t see|undo|revert that|you (missed|forgot|broke)|why did you))`)
+	benignNoRe   = regexp.MustCompile(`(?i)^\s*no[,.!?\s]+(problem|worries|need|rush|thanks|thank you|hurry|idea)\b`)
+	stagingRe    = regexp.MustCompile(`git restore (--staged|-S)\b`)
 	acceptRe     = regexp.MustCompile(`(?i)^\s*(yes|yeah|yep|ok|okay|agree|agreed|good|great|go|do it|ship it|pmd|approved?|sure|perfect|nice|looks good)\b`)
 )
 
@@ -126,7 +167,7 @@ func fromToolUse(e db.Event) []Signal {
 			}
 		}
 	}
-	if revertCmdRe.MatchString(cmd) && p.ToolResponse.Stderr == "" && !strings.Contains(strings.ToLower(stdout), "fatal:") {
+	if revertCmdRe.MatchString(cmd) && !stagingRe.MatchString(cmd) && p.ToolResponse.Stderr == "" && !strings.Contains(strings.ToLower(stdout), "fatal:") {
 		out = append(out, mk(Revert, firstLine(cmd), partial))
 	}
 	return out
@@ -174,10 +215,10 @@ func fromPrompt(e db.Event) []Signal {
 	mk := func(kind string) []Signal {
 		return []Signal{{Kind: kind, TS: e.TS, SessionID: e.SessionID, EventIDs: []string{e.ID}, Detail: firstLine(text)}}
 	}
-	if len(text) <= 300 && correctionRe.MatchString(text) {
+	if utf8.RuneCountInString(text) <= 300 && correctionRe.MatchString(text) && !benignNoRe.MatchString(text) {
 		return mk(UserCorrection)
 	}
-	if len(text) <= 80 && acceptRe.MatchString(text) {
+	if utf8.RuneCountInString(text) <= 80 && acceptRe.MatchString(text) {
 		return mk(UserAcceptance)
 	}
 	return nil
@@ -190,8 +231,11 @@ func firstLine(s string) string {
 	}
 	if len(s) > 120 {
 		s = s[:120]
+		for !utf8.ValidString(s) { // never cut a multi-byte character in half
+			s = s[:len(s)-1]
+		}
 	}
-	return s
+	return strings.TrimSpace(s)
 }
 
 // Signal kinds derived from stored failure signatures.
