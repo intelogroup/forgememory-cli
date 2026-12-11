@@ -737,8 +737,7 @@ func TestDistillSessionBatch_LockReleasedOnNormalReturn(t *testing.T) {
 	cleanDistillLock()
 }
 
-// A failed principle pass must leave the session queued. It used to keep its
-// checkpoint, so the next tick marked the events distilled with no principles.
+// A failed principle pass must leave the session's events queued for retry.
 func TestDistillSessionBatch_PrincipleFailureKeepsSessionQueued(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
