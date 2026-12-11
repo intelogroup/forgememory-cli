@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-11
+
 ### Changed
 - Superseded transcript copies are compressed at capture, up to 3 per capture; nothing is deleted.
 - Recall drops stopwords from the keyword query (p50 404 to 331 ms at 41.9k vectors).
