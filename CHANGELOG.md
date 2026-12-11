@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+- Superseded transcript copies are compressed at capture, up to 3 per capture; nothing is deleted.
+- Recall drops stopwords from the keyword query (p50 404 to 331 ms at 41.9k vectors).
+- CI and release builds use Go 1.26 and `actions/checkout` v6.
+- `mastra/`: patched hono and zod; Ollama goes through the OpenAI-compatible `/v1` path.
+
+### Fixed
+- Transcripts were cut at 32 MiB, so later turns of a large session were never stored. They are now read to the last complete line (1 GiB guard); diffs and command logs keep the 32 MiB cap.
+- Event payloads over 64 KB were cut into invalid JSON. Long strings are now shortened in place and marked `...[TRUNCATED]`.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added
