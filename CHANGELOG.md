@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-11
+
+### Changed
+- Docs: removed a personal home path from the repomix example in `AGENTS.md` and `CLAUDE.md`.
+
 ## [0.9.1] - 2026-12-11
 
 ### Changed
