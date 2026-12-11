@@ -11,6 +11,8 @@
 ### Fixed
 - Transcripts were cut at 32 MiB, so later turns of a large session were never stored. They are now read to the last complete line (1 GiB guard); diffs and command logs keep the 32 MiB cap.
 - Event payloads over 64 KB were cut into invalid JSON. Long strings are now shortened in place and marked `...[TRUNCATED]`.
+- Claude Code subagent transcripts are now stored. They are kept out of distillation and session analysis.
+- `forge repair-records` restores cut transcript rows from the transcript or a kept copy; it only counts without `--apply`.
 
 ## [0.9.0] - 2026-12-07
 

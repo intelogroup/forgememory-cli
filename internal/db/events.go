@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -74,10 +75,16 @@ func (d *DB) InsertEvent(e *Event) error {
 	}
 	_, err := d.conn.Exec(
 		`INSERT OR IGNORE INTO events (id, ts, trace_id, span_id, parent_span_id, sequence, duration_ms, status, exit_code, model, task_id, cwd, git_branch, git_commit, files, transcript_path, session_id, project_id, source_tool, event_type, tool_name, payload, distilled)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-		e.ID, e.TS, e.TraceID, e.SpanID, e.ParentSpanID, e.Sequence, e.DurationMS, e.Status, e.ExitCode, e.Model, e.TaskID, e.CWD, e.GitBranch, e.GitCommit, e.Files, e.TranscriptPath, e.SessionID, e.ProjectID, e.SourceTool, e.EventType, e.ToolName, e.Payload,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, e.TS, e.TraceID, e.SpanID, e.ParentSpanID, e.Sequence, e.DurationMS, e.Status, e.ExitCode, e.Model, e.TaskID, e.CWD, e.GitBranch, e.GitCommit, e.Files, e.TranscriptPath, e.SessionID, e.ProjectID, e.SourceTool, e.EventType, e.ToolName, e.Payload, IsSubagentTranscript(e.TranscriptPath),
 	)
 	return err
+}
+
+// IsSubagentTranscript reports whether a path is a subagent's own transcript.
+// Its rows are stored but kept out of distillation and session analysis.
+func IsSubagentTranscript(path string) bool {
+	return strings.Contains(filepath.ToSlash(path), "/subagents/")
 }
 
 const truncatedMark = "...[TRUNCATED]"
@@ -412,7 +419,7 @@ func (d *DB) TraceEvents(traceID string, limit int) ([]Event, error) {
 // all matching events (used by distill-agent for large sessions).
 func (d *DB) SessionEventsUpTo(sessionID, cutoffTS string, limit int) ([]Event, error) {
 	query := `SELECT ` + eventSelect + `
-			 FROM events WHERE session_id=?`
+			 FROM events WHERE session_id=? AND COALESCE(transcript_path,'') NOT LIKE '%/subagents/%'`
 	args := []any{sessionID}
 	if strings.TrimSpace(cutoffTS) != "" {
 		query += ` AND ts <= ?`
