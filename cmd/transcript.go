@@ -39,8 +39,37 @@ func ingestSessionTranscript(database *db.DB, event *db.Event) (int, error) {
 	default:
 		parent := *event
 		parent.TranscriptPath = resolveTranscriptPath(&parent)
-		return ingestTranscript(database, parent)
+		count, err := ingestTranscript(database, parent)
+		if err != nil || parent.TranscriptPath == "" {
+			return count, err
+		}
+		n, err := ingestSubagents(database, parent)
+		return count + n, err
 	}
+}
+
+// subagentFiles lists the files Claude Code writes per subagent, next to the
+// session transcript: <session>/subagents/agent-*.jsonl.
+func subagentFiles(transcriptPath string) ([]string, error) {
+	return filepath.Glob(filepath.Join(strings.TrimSuffix(transcriptPath, ".jsonl"), "subagents", "agent-*.jsonl"))
+}
+
+func ingestSubagents(database *db.DB, parent db.Event) (int, error) {
+	files, err := subagentFiles(parent.TranscriptPath)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, path := range files {
+		child := parent
+		child.TranscriptPath = path
+		n, err := ingestTranscript(database, child)
+		count += n
+		if err != nil {
+			return count, err
+		}
+	}
+	return count, nil
 }
 
 // resolveTranscriptPath returns the transcript file to ingest for an event,
@@ -104,7 +133,12 @@ func insertTranscriptTurn(database *db.DB, parent db.Event, previousSpan *string
 	if kind == "" {
 		return false, nil
 	}
-	spanID := transcriptSpanID(parent.TraceID, lineNumber, line)
+	key := parent.TraceID
+	// Subagent files share the trace, so name the file. Main-file IDs stay as before.
+	if db.IsSubagentTranscript(parent.TranscriptPath) {
+		key += ":" + filepath.Base(parent.TranscriptPath)
+	}
+	spanID := transcriptSpanID(key, lineNumber, line)
 	// Stored on an earlier Stop event: skip before the costly scrub and insert.
 	if stored, err := database.HasEvent(spanID); err != nil {
 		return false, fmt.Errorf("check transcript line %d: %w", lineNumber, err)
