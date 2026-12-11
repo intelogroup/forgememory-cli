@@ -15,7 +15,7 @@ Silent background daemon and CLI that captures agent tool usage, distills engine
                                     ▼
         ┌────────────────────────────────────────────────────────┐
         │                   forgememo CLI / IPC                  │
-        │               (cmd/cli.go, cmd/hook.go)                │
+        │               (cmd/main.go, cmd/hook.go)                │
         └───────────────────────────┬────────────────────────────┘
                                     │
                                     │ IPC Socket / Named Pipe
@@ -51,9 +51,8 @@ Silent background daemon and CLI that captures agent tool usage, distills engine
   - `mcp/`: MCP server implementation exposing memory tools.
   - `scanner/`: Auto-detection routines for active agent directories.
   - `service/`: Service manager (launchd/systemd/Windows scheduled tasks).
-- `skills/`: Prompt and integration files loaded by agents.
+  - `skills/`: Skill files installed into agents.
 - `npm/`: Node package wrapper.
-- `payment/`: Payment server (auth, Stripe checkout, credits).
 
 ## Quick Install
 
@@ -82,16 +81,19 @@ The installer preserves unrelated hooks and replaces a standalone legacy Forge p
 ## Documentation Reference
 
 ### Configuration Precedence & Caching
-Configuration is loaded using the following precedence (highest priority first):
-1. **Environment Variables**: `FORGE_PROVIDER`, `FORGE_API_KEY`, `FORGE_MODEL`, `FORGE_BASE_URL` (Warning: The background daemon parses only `~/.forge/config` at startup).
-2. **Project Local Config**: `.forge/config.local` (private/gitignored) and `.forge/config` (committed to repo).
+For each setting, the first non-empty value wins:
+1. **Project Local Config**: `.forge/config.local` (private/gitignored).
+2. **Project Config**: `.forge/config` (committed to repo).
 3. **Global Config**: `~/.forge/config` (managed via `forge config`).
+4. **Environment Variables**: `FORGE_PROVIDER`, `FORGE_API_KEY`, `FORGE_MODEL`, `FORGE_BASE_URL`. Used only when no config file sets the value.
+
+`forge start` removes these `FORGE_*` variables from the daemon's environment, so set daemon settings in a config file. A daemon started by launchd or systemd runs outside any repo and reads only `~/.forge/config`.
 
 > [!NOTE]
 > The background daemon **caches configuration at startup**. You must run `forge stop && forge start` to apply new configuration changes.
 
 ### Distillation Threshold
-To maintain high-quality principles and avoid noise, the distillation engine requires **3+ semantically related events** or a completed session boundary before extracting principles. If `forge distill` returns 0 principles while events remain queued, this is normal behavior indicating the cluster density threshold was not met.
+`forge distill` needs at least **3 events** in a batch. If it returns 0 principles while a smaller batch stays queued, this is normal. The daemon distills per session and has no such minimum.
 
 ### Verification Coach Rollout
 
@@ -118,6 +120,6 @@ after those gates are met.
 
 ### Supported Providers
 Supported providers include:
-- `gemini` / `openai` / `anthropic` / `groq` / `nvidia` / `ollama`
+- `ollama` (default) / `openai` / `anthropic` / `groq` / `nvidia` / `codex`
 - `openrouter` (URL: `https://openrouter.ai/api/v1`)
-- `antigravity` (Gemini CLI backend)
+- `antigravity` (Gemini CLI backend; `forge config --provider gemini` selects it)

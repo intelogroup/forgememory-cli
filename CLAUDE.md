@@ -1,57 +1,38 @@
 # CLAUDE.md
 
-Go CLI + payment server for Forgememo. Captures agent tool usage, distills insights, injects context.
+Go CLI + daemon + MCP server for Forgememo. Captures agent tool usage, distills insights, injects context.
 
 **Repo:** `intelogroup/forgememory-cli` — release via `git tag v*`, CI builds all platforms + publishes npm
-**Web app:** `forgememory-app/` is a separate repo (`intelogroup/forgememory-app`) with its own git remote
+**Web app:** separate repo (`intelogroup/forgememory-app`), not part of this checkout
 
 ## Structure
 
 | Path | Purpose |
 |------|---------|
-| `cmd/cli.go` | Main CLI — `forge init/start/stop/login/config/distill/status` |
-| `internal/distill/` | Distillation engine (supports Forgememo, Anthropic, OpenAI, Groq, NVIDIA, Ollama) |
+| `cmd/` | CLI entrypoint (`main.go`), one file per command, hook and daemon entrypoints |
+| `internal/distill/` | Distillation engine (Anthropic, OpenAI, Groq, NVIDIA, Ollama, Codex, Antigravity, OpenRouter) |
 | `internal/config/` | Config read/write (`~/.forge/config`) |
-| `internal/db/` | SQLite DB for runs/memory |
+| `internal/db/` | SQLite DB for events and memory |
 | `internal/service/` | Daemon lifecycle (launchd/systemd) |
 | `internal/mcp/` | MCP server for agent integration |
-| `internal/scanner/` | Agent detection (Claude Code, Codex, Gemini) |
-| `payment/main.go` | Go HTTP server — auth, billing, inference proxy |
+| `internal/agent/` | Agent detection and hook adapters (Claude Code, Codex, Gemini, OpenCode, Antigravity, Cline) |
+| `internal/scanner/` | `forge scan`: mines git history and AI memory files |
 | `npm/` | npm wrapper package (`forgememo-cli`) |
-| `forgememory-app/` | Next.js web dashboard (separate git repo) |
 
 ## Local dev
 
 ```bash
 go build ./cmd/        # build CLI
 go test ./...          # run tests
-
-# Payment server (port 8000) — needs Supabase creds
-cd payment
-SUPABASE_URL=... SUPABASE_ANON_KEY=... go run main.go
 ```
 
-## CLI login flow
-
-`forge login` opens a browser to `/cli-auth` on the configured server, starts a local callback server on a random port, and waits for the auth token via redirect. With `--purchase`, a second callback server handles the payment confirmation after Stripe checkout.
-
-Key: `FORGE_BASE_URL` env overrides the default `https://forgememo-server.onrender.com`.
-
-## Payment server routes
-
-| Route | Purpose |
-|-------|---------|
-| `POST /webapp-auth/send-link` | Create/lookup user, email magic link (returns `magic_link` in dev when no `RESEND_API_KEY`) |
-| `GET /health` | Health check |
-| `POST /v1/checkout` | Create Stripe checkout session (returns fake URL in dev when no `STRIPE_SECRET_KEY`) |
-| `POST /api/deduct` | Deduct credits per run |
-| `GET /v1/stats` | Balance + run count |
+With no provider configured, distillation falls back to Ollama. `FORGE_BASE_URL` overrides the provider base URL when the config file sets none.
 
 ## Release
 
 ```bash
 # Bump VERSION + npm/package.json, then:
-git tag v0.4.x && git push origin main v0.4.x
+git tag v0.9.x && git push origin main v0.9.x
 # → GitHub Actions builds binaries, publishes npm
 ```
 

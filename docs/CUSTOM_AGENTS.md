@@ -1,7 +1,7 @@
 # Custom runtime agents (e.g. Clixen)
 
 `forge hook` accepts any `--source` value — it is not restricted to the
-built-in adapters (`claude`, `codex`, `gemini`, `opencode`, `antigravity`).
+built-in adapters (`claude`, `codex`, `gemini`, `opencode`, `antigravity`, `cline`).
 A long-running custom runtime agent (its own ingress, orchestrator/tool loop,
 model calls, trace store) can emit events into ForgeMemo the same way,
 without impersonating a built-in agent:
