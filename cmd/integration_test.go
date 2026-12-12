@@ -1474,6 +1474,9 @@ func TestBinary_Doctor_ReportsUnwritableForgeHome(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("permission semantics differ on windows")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses directory write permissions")
+	}
 
 	home := shortHome(t)
 	forgeDir := filepath.Join(home, ".forge")

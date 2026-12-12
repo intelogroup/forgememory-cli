@@ -385,6 +385,9 @@ func TestProbeWritable_ReadOnlyDir(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod read-only dirs behave differently on Windows — covered by integration")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses directory write permissions")
+	}
 	dir := t.TempDir()
 	if err := os.Chmod(dir, 0o444); err != nil {
 		t.Fatalf("chmod: %v", err)
@@ -495,6 +498,9 @@ func TestSetupCodex_WritesExplicitVerificationAndPostToolUseHook(t *testing.T) {
 func TestSetupCodex_PermissionDenied(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod read-only dirs behave differently on Windows — covered by integration")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("running as root bypasses directory write permissions")
 	}
 	home := t.TempDir()
 	codexHome := filepath.Join(home, ".codex")
