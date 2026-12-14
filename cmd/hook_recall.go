@@ -324,7 +324,7 @@ func buildSessionRecallOutput(projectID string, summaries []db.SessionSummary, p
 		return ""
 	}
 
-	return "<forge-context>\n## Forge Context\n" + strings.Join(sentences, " ") + "\n</forge-context>"
+	return "<forge-context>\n## Forge Context\n" + stripBlockTags(strings.Join(sentences, " ")) + "\n</forge-context>"
 }
 
 func extractPromptText(payload string) string {

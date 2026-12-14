@@ -99,8 +99,20 @@ func appendSemanticLessons(text string, lessons []recall.Result) (string, []reca
 
 // cleanLessonText flattens stored text to one line and stops it closing the block.
 func cleanLessonText(s string) string {
-	s = strings.NewReplacer("<forge-context>", "", "</forge-context>", "").Replace(s)
-	return sanitize.ScrubSecrets(strings.Join(strings.Fields(s), " "))
+	return sanitize.ScrubSecrets(strings.Join(strings.Fields(stripBlockTags(s)), " "))
+}
+
+// stripBlockTags removes the recall block's own tags from stored text. One pass
+// is not enough: removing a nested tag can rebuild the one around it.
+func stripBlockTags(s string) string {
+	r := strings.NewReplacer("<forge-context>", "", "</forge-context>", "")
+	for {
+		next := r.Replace(s)
+		if next == s {
+			return s
+		}
+		s = next
+	}
 }
 
 func clipRunes(s string, max int) string {
