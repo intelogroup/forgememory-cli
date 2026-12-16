@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-15
+
+### Fixed
+- Scheduled distillation sends bounded requests: the daemon distills completed sessions in batches, so a long session no longer builds one oversized prompt (#62).
+- Session recall strips `<forge-context>` tags from stored text, so stored text cannot close the recall block.
+
+### Added
+- `internal/signals`: outcome signal extractor (Distiller v2 Layer 2), with edge-case tests and documented limits. Not wired into the daemon yet.
+- `docs/distiller-v2-spec.md`: Distiller v2 draft spec.
+
 ## [0.9.2] - 2026-12-11
 
 ### Changed
