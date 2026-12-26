@@ -36,6 +36,10 @@ git tag v0.9.x && git push origin main v0.9.x
 # → GitHub Actions builds binaries, publishes npm
 ```
 
+## Sandbox limits
+
+- Writing `~/Library/LaunchAgents/*.plist` and committing mastra deps are denied by the auto-mode classifier: give the user the exact command, do not retry variants.
+
 ## Testing CLI install (Lima VM)
 
 ```bash
