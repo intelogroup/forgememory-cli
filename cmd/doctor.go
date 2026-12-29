@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -195,7 +196,7 @@ func runDoctor(args []string) {
 	if isStaleSocket() && (pid <= 0 || !isProcessAlive(pid)) {
 		fmt.Printf("  [FAIL] Daemon socket: socket exists but no daemon process (%s)\n", filepath.Join(forgeDataDir(), "forge.sock"))
 	}
-	logPath := filepath.Join(forgeHome(), ".forge", "daemon.log")
+	logPath := daemonLogPath()
 	if info, err := os.Stat(logPath); err == nil {
 		fmt.Printf("  [OK] Daemon log: %s (%d bytes)\n", logPath, info.Size())
 	}
@@ -316,7 +317,7 @@ func runDoctorInline() {
 	}
 
 	// Check log
-	logPath := filepath.Join(forgeHome(), ".forge", "daemon.log")
+	logPath := daemonLogPath()
 	if info, err := os.Stat(logPath); err == nil {
 		if info.Size() > 0 {
 			logSize := int(info.Size())
@@ -335,6 +336,31 @@ func runDoctorInline() {
 			}
 		}
 	}
+}
+
+var launchdStderr = regexp.MustCompile(`<key>StandardErrorPath</key>\s*<string>([^<]+)</string>`)
+
+// daemonLogPath returns the most recently written daemon log. `forge start`
+// writes ~/.forge/daemon.log, but a launchd service logs wherever its plist says.
+func daemonLogPath() string {
+	home := forgeHome()
+	best := filepath.Join(home, ".forge", "daemon.log")
+	candidates := []string{best, filepath.Join(home, ".forge", "logs", "forge.log")}
+	plists, _ := filepath.Glob(filepath.Join(home, "Library", "LaunchAgents", "com.forge*.daemon.plist"))
+	for _, plist := range plists {
+		if data, err := os.ReadFile(plist); err == nil {
+			if m := launchdStderr.FindSubmatch(data); m != nil {
+				candidates = append(candidates, string(m[1]))
+			}
+		}
+	}
+	var newest time.Time
+	for _, path := range candidates {
+		if info, err := os.Stat(path); err == nil && info.ModTime().After(newest) {
+			best, newest = path, info.ModTime()
+		}
+	}
+	return best
 }
 
 func forgeDataDir() string {
