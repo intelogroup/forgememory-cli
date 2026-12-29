@@ -166,3 +166,30 @@ func (d *DB) DeleteArtifactRows(ids []string) error {
 	}
 	return tx.Commit()
 }
+
+// RecentTranscripts returns a session's newest transcript copies, newest first.
+func (d *DB) RecentTranscripts(traceID string, limit int) ([]EvaluationArtifact, error) {
+	rows, err := d.conn.Query(`SELECT id, created_at, trace_id, task_id, kind, media_type, path, sha256, byte_size, metadata
+		FROM evaluation_artifacts WHERE trace_id=? AND kind='transcript'
+		ORDER BY created_at DESC, rowid DESC LIMIT ?`, traceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EvaluationArtifact
+	for rows.Next() {
+		var a EvaluationArtifact
+		if err := rows.Scan(&a.ID, &a.CreatedAt, &a.TraceID, &a.TaskID, &a.Kind, &a.MediaType, &a.Path, &a.SHA256, &a.ByteSize, &a.Metadata); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ArtifactPathCount returns how many rows still point at a stored file.
+func (d *DB) ArtifactPathCount(path string) (int, error) {
+	var n int
+	err := d.conn.QueryRow(`SELECT COUNT(*) FROM evaluation_artifacts WHERE path=?`, path).Scan(&n)
+	return n, err
+}
