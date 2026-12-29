@@ -244,12 +244,13 @@ func TestPutTranscriptSkipsCopiesAlreadyHeld(t *testing.T) {
 	if !put(convo(100, 120)) {
 		t.Fatal("different story not stored")
 	}
-	if e.rows() != 3 {
-		t.Fatalf("rows = %d, want 3", e.rows())
+	// [0,20) was contained in [0,30) and dropped; the other story stays.
+	if e.rows() != 2 {
+		t.Fatalf("rows = %d, want 2", e.rows())
 	}
 }
 
-func TestPutTranscriptCompressesSupersededCopies(t *testing.T) {
+func TestPutTranscriptKeepsOneRollingCopy(t *testing.T) {
 	e := newPruneEnv(t)
 	put := func(c string) db.EvaluationArtifact {
 		a, _, err := e.store.PutTranscript("s1", "", "application/jsonl", []byte(c), "")
@@ -259,20 +260,39 @@ func TestPutTranscriptCompressesSupersededCopies(t *testing.T) {
 		return a
 	}
 	first := put(convo(0, 20))
-	last := put(convo(0, 40))
-	if on, _ := isCompressed(filepath.Join(e.store.Root, first.Path)); !on {
-		t.Fatal("superseded copy not compressed")
+	// Many other artifacts between two captures must not hide the last copy.
+	for i := 0; i < 120; i++ {
+		if _, err := e.store.Put("s1", "", "command-log", "text/plain", []byte(fmt.Sprint("cmd ", i)), ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if on, _ := isCompressed(filepath.Join(e.store.Root, last.Path)); on {
-		t.Fatal("newest copy compressed")
-	}
-	rc, err := e.store.Open(first)
-	if err != nil {
+	if _, err := e.d.Conn().Exec(`UPDATE evaluation_artifacts SET created_at = '2000-01-01T00:00:00Z' WHERE id = ?`, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	defer rc.Close()
-	if got, _ := io.ReadAll(rc); string(got) != convo(0, 20) {
-		t.Fatal("superseded copy reads back different")
+	last := put(convo(0, 40))
+	if _, err := os.Stat(filepath.Join(e.store.Root, first.Path)); !os.IsNotExist(err) {
+		t.Fatalf("superseded file still there: %v", err)
+	}
+	rows, err := e.d.ArtifactsByKind("transcript")
+	if err != nil || len(rows) != 1 || rows[0].ID != last.ID {
+		t.Fatalf("rows = %v, err = %v", rows, err)
+	}
+	if got, err := e.store.readAll(last); err != nil || string(got) != convo(0, 40) {
+		t.Fatalf("kept copy reads back different: %v", err)
+	}
+}
+
+// A file another row still points at must survive the drop.
+func TestPutTranscriptKeepsSharedFile(t *testing.T) {
+	e := newPruneEnv(t)
+	other := e.put("s2", convo(0, 20), 0)
+	for _, c := range []string{convo(0, 20), convo(0, 40)} {
+		if _, _, err := e.store.PutTranscript("s1", "", "application/jsonl", []byte(c), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := e.store.readAll(other); err != nil || string(got) != convo(0, 20) {
+		t.Fatalf("shared file lost: %v", err)
 	}
 }
 
@@ -302,5 +322,27 @@ func TestPutTranscriptRedactsOnlyNewLines(t *testing.T) {
 	again, stored, err := e.store.PutTranscript("t", "", "application/jsonl", longer, "")
 	if err != nil || stored || again.ID != art.ID {
 		t.Fatalf("unchanged source stored again: stored=%v err=%v", stored, err)
+	}
+}
+
+func TestPutTranscriptCompressesSupersededNonPrefixCopies(t *testing.T) {
+	e := newPruneEnv(t)
+	put := func(c string) db.EvaluationArtifact {
+		a, _, err := e.store.PutTranscript("s1", "", "application/jsonl", []byte(c), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	first := put(convo(0, 20))
+	last := put(convo(100, 120))
+	if on, _ := isCompressed(filepath.Join(e.store.Root, first.Path)); !on {
+		t.Fatal("superseded copy not compressed")
+	}
+	if on, _ := isCompressed(filepath.Join(e.store.Root, last.Path)); on {
+		t.Fatal("newest copy compressed")
+	}
+	if got, err := e.store.readAll(first); err != nil || string(got) != convo(0, 20) {
+		t.Fatalf("superseded copy reads back different: %v", err)
 	}
 }

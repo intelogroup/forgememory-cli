@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -205,13 +207,10 @@ func (s Store) Open(artifact db.EvaluationArtifact) (io.ReadCloser, error) {
 func (s Store) PutTranscript(traceID, taskID, mediaType string, content []byte, metadata string) (art db.EvaluationArtifact, stored bool, err error) {
 	var recent []db.EvaluationArtifact
 	if s.DB != nil && strings.TrimSpace(traceID) != "" {
-		rows, qerr := s.DB.EvaluationArtifacts(traceID, "", 100)
-		if qerr == nil {
-			for _, r := range rows {
-				if r.Kind == "transcript" && len(recent) < 2 {
-					recent = append(recent, r)
-				}
-			}
+		// Ask for transcripts only: a long session has hundreds of other
+		// artifacts between two captures.
+		if rows, qerr := s.DB.RecentTranscripts(traceID, 2); qerr == nil {
+			recent = rows
 		}
 	}
 
@@ -253,8 +252,34 @@ func (s Store) PutTranscript(traceID, taskID, mediaType string, content []byte, 
 	if err != nil {
 		return art, false, err
 	}
+	if len(recent) > 0 {
+		s.dropSuperseded(recent[0], art)
+	}
 	s.compressSuperseded(traceID, art)
 	return art, true, nil
+}
+
+// dropSuperseded removes the previous copy of a session when the new one starts
+// with all of it, so a session keeps one rolling copy instead of one per turn.
+// Only the previous copy: older backlog is left to prune-artifacts. A failure
+// keeps the copy and is logged.
+func (s Store) dropSuperseded(prev, newest db.EvaluationArtifact) {
+	if prev.ID == newest.ID {
+		return
+	}
+	if ok, err := s.isPrefix(prev, newest); err != nil || !ok {
+		return
+	}
+	if err := s.DB.DeleteArtifactRows([]string{prev.ID}); err != nil {
+		log.Printf("artifacts: drop superseded copy: %v", err)
+		return
+	}
+	if n, err := s.DB.ArtifactPathCount(prev.Path); err != nil || n > 0 {
+		return
+	}
+	if err := os.Remove(filepath.Join(s.Root, prev.Path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Printf("artifacts: remove superseded copy: %v", err)
+	}
 }
 
 // transcriptSource records which raw bytes a stored transcript copy was made from.
