@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,6 +94,11 @@ func ingestTranscript(database *db.DB, parent db.Event) (int, error) {
 		return 0, nil
 	}
 	file, err := os.Open(parent.TranscriptPath)
+	if errors.Is(err, os.ErrNotExist) {
+		// Sessions run without persistence name a transcript that is never written.
+		log.Printf("Transcript not found, skipping: %s", parent.TranscriptPath)
+		return 0, nil
+	}
 	if err != nil {
 		return 0, fmt.Errorf("open transcript: %w", err)
 	}
